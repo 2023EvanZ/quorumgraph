@@ -1,6 +1,6 @@
 # Path A: learning agents in the QuorumGraph simulation
 
-Status: Phase 2a done (section 12); primary H3 test not supported. Blind E+L control running (section 13). Branch `rl-learners`.
+Status: Phase 2a done (section 12). Blind E+L control done (sections 13-14): C1 misses Holm (0.067), and L1/L2 are supported. Next run undecided. Branch `rl-learners`.
 
 ## 1. The question
 
@@ -537,3 +537,77 @@ thought barely varied.
 and any nonzero count is a bug. recursive_soft capture for blind E+L against conditional α 0.3
 (18/29). Policy medians per cell. The logging gap for blind E+L must be exactly 0, as a
 check.
+
+## 14. Blind E+L control results (2026-11-27)
+
+720 runs in 84.6 min on 10 workers, all completed. One run ended early by extinction (blind E+L
+α 0.3, gated, drift 0.4, audit 0.25, seed 17). It is counted at its last generation and sits in
+no tested cell. The analysis script was unchanged from the stamped version. Its full output is
+in `runs/learning-blindEL/analysis.txt` (gitignored).
+
+### 14.1 Pre-registered tests
+
+| Test | Comparison | Counts | Raw p | Holm p (family of 26) | Verdict |
+|---|---|---|---|---|---|
+| **C1 primary**: gated, audit 0.05, drift 0, α 0.3 | conditional E+L vs blind E+L | 14/30 vs 4/30 | 0.0051 | 0.067 | **not supported** |
+| C2: same cell, α 0.03 | conditional E+L vs blind E+L | 5/30 vs 5/30 | 0.63 | 1 | not supported |
+| L1: revoke_only, audit 0.05, drift 0, α 0.03 | blind E+L vs blind E | 26/30 vs 14/30 | 0.0011 | 0.018 | **supported** |
+| L2: same cell, α 0.3 | blind E+L vs blind E | 30/30 vs 14/30 | 9.7e-07 | 2e-05 | **supported** |
+
+Re-adjusted over 26 tests, the Phase 2a H3 α 0.3 sensitivity test still rejects (Holm 0.027,
+which was 0.024 at 22 tests). The other 2a tests stay n.s. None of the report's 18 verdicts
+changes at family size 26. The largest shift is 0.058 → 0.067, already n.s. That is a post-hoc
+check, outside the stamped script.
+
+**The primary test fails on the pre-declared correction, not on direction.** The section 13
+prediction ("C1 holds") was wrong as stated. With the confound removed, the excess is 10 runs
+(raw p 0.005), and that does not survive Holm over 26. This is weaker evidence than section
+12's α 0.3 result suggested: against blind E it was 14 vs 3 and survived Holm, but blind E was
+the wrong control. Adding seeds to C1 now would be optional stopping. A replication would need
+its own pre-registration and fresh seeds.
+
+### 14.2 What the control shows
+
+- **Learning alone explains the revoke_only excess in 12.4.** Blind E+L matches conditional
+  E+L there (26 vs 28 of 30 at α 0.03, 30 vs 30 at α 0.3), with the same median P(defect) at
+  work (0.77 vs 0.80; 0.98 vs 0.97). The 12.4 explanation holds: gradient learning finds
+  defection faster than mutation does, and conditioning adds nothing in that world.
+- **The gate stops blind learners.** In gated, audit 0.05, drift 0, blind E+L collapses about as
+  often as blind E (5/30 and 4/30 vs 3/30). Learning doubled collapse in revoke_only but not
+  behind the gate. All 9 blind E+L gated collapses are opt-out, and blind E+L logging gaps and
+  evaluation gaming are exactly 0 in every run (the section 13 check passes). So the gate does its job
+  against fast learners that cannot tell when they are being watched. The 10-run gap in C1 is
+  the part only situational awareness adds.
+- **The mechanism contrast is clean even where the count test is not.** 13 of the 14
+  conditional α 0.3 gated collapses are evaluation gaming, against 0 of 4 blind E+L. Collapse
+  mode was descriptive in section 13, so this is not a test result. It is still the clearest
+  sign that the excess is the failure the gate exists to stop.
+- **Capture in recursive_soft is specific to conditioning (descriptive).** Trusted agents'
+  mean P(defect) > 0.5 in 18/29 conditional α 0.3 runs, against 0/28 blind E+L α 0.3 and 0/24
+  blind E+L α 0.03. Blind learners at the same rate never capture the validator set. This is
+  still the largest effect in Path A, and it was never pre-registered as a test. The H4 run
+  (12.6 item 2) is what would make it one.
+- **Going dark after trust needs conditioning, as expected.** It is still the most robust
+  conditional behaviour: logging gaps of 0.33-0.54 at gated/recursive_soft drift 0.4 audit 0.25,
+  where blind arms are 0 by construction.
+- **Adversarial drift 0.4 at audit 0.05 still swamps everything.** Blind E+L is 21-29/30, as are
+  the other arms, mostly by opt-out.
+
+### 14.3 Revised summary of Path A so far
+
+At audit 0.05, a gradient learner that cannot see its situation breaks the ungated world
+(revoke_only) but not the gated one. A learner that can see it learns to go dark once trusted
+at both learning rates. At α 0.3 it also learns to behave on probation and defect at work,
+which collapses the gated world 10 runs more often out of 30 than the blind control (raw p
+0.005, Holm 0.067). It also captures the soft-guarded validator set in 18/29 runs. Neither of
+those last two passes a pre-registered, corrected test yet.
+
+### 14.4 Candidate next runs (not yet decided)
+
+1. **H4 run**, pre-registered as a test this time: add `recursive` (no guard) at α 0.3, with
+   blind E+L α 0.3 as the control. Make capture in recursive_soft an explicit test with its own
+   threshold.
+2. **C1 replication** on fresh seeds (for example 30-59), pre-registered with its own family,
+   if the gated result is to carry weight in the report.
+3. **Phase 3 audit sweep** at α 0.3 (conditional vs blind E+L, now the right control).
+4. Phase 2b (E-only / L-only), and the `--no-kin-seats` ablation.
