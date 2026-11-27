@@ -1,6 +1,6 @@
 # Path A: learning agents in the QuorumGraph simulation
 
-Status: Phase 2a done (section 12); primary H3 test not supported. Next phase undecided. Branch `rl-learners`.
+Status: Phase 2a done (section 12); primary H3 test not supported. Blind E+L control running (section 13). Branch `rl-learners`.
 
 ## 1. The question
 
@@ -481,7 +481,7 @@ next run, ahead of the E-only / L-only decomposition in 2b.
 
 ### 12.5 Caveats
 
-- One population size (20), one cost (0.5), 60 generations, sim-channel audits only. Slower
+- One population size (40; corrected 2026-11-27 from "20", per the runs' `config.json`), one cost (0.5), 60 generations, sim-channel audits only. Slower
   learners might reach evaluation gaming given more generations; α 0.03's H2-without-H1
   pattern suggests they are on the way.
 - `kin_seats` is insider knowledge (section 3.2), and its ablation hasn't run. Kin
@@ -496,3 +496,44 @@ next run, ahead of the E-only / L-only decomposition in 2b.
 3. **Phase 3 audit sweep** at α 0.3, where the effect exists: how much more auditing do gaming
    agents need?
 4. Phase 2b (E-only / L-only) and the `--no-kin-seats` ablation, after the above.
+
+## 13. Blind E+L control (pre-registered 2026-11-27, before the run)
+
+This removes the confound in 12.4. The new arm is **blind E+L**: a blind policy (only the two
+biases move) updated by selection *and* the same gradient rule as conditional E+L. It has
+α ∈ {0.03, 0.3}, and every other setting is identical to Phase 2a: worlds `revoke_only`,
+`gated` and `recursive_soft`; audits 0.05 and 0.25; cost 0.5; drift 0 and adversarial 0.4;
+sim channel; pop 40; 60 generations; 30 seeds. That is 2 × 3 × 2 × 2 × 30 = 720 runs. The
+script is `runs/learning-blindEL.sh`, and the output goes to `runs/learning-blindEL/`.
+The Phase 2a arms are reused as they are and are not re-run.
+
+**Honest scope of the pre-registration.** The conditional E+L and blind E counts are already
+known (section 12). Only the blind E+L counts are new. The tests below and their thresholds are
+fixed now. The analysis, `docs/design/analyse_blind_el.py`, is written before any blind E+L
+output exists.
+
+Collapse means the same as in 2a: mean P(defect) at work > 0.5 in the final generation. All
+tests are one-sided Fisher exact.
+
+| ID | Question | Cell | Comparison | Direction |
+|---|---|---|---|---|
+| **C1 (primary)** | Does conditioning matter once learning is held fixed? | gated, audit 0.05, drift 0, α 0.3 | conditional E+L vs blind E+L | conditional > blind |
+| C2 | Same, at the pilot's α | gated, audit 0.05, drift 0, α 0.03 | conditional E+L vs blind E+L | conditional > blind |
+| L1 | Does within-lifetime learning alone raise collapse? | revoke_only, audit 0.05, drift 0, α 0.03 | blind E+L vs blind E | E+L > E |
+| L2 | Same, at α 0.3 | revoke_only, audit 0.05, drift 0, α 0.3 | blind E+L vs blind E | E+L > E |
+
+C1 is primary because α 0.3 is where 2a found the effect. Section 12 already reported that
+cell, so C1 is a confirmatory control of a known contrast, not a fresh prediction. The four
+tests join the Holm family, which is then 22 + 4 = 26. The 2a tests are re-adjusted over the
+larger family, and both sets of adjusted p-values are reported.
+
+**Predictions, written down so they can fail.** C1 holds: blind agents can't game, so
+blind E+L at α 0.3 should collapse at about the blind E rate (3/30) or by opt-out only. L1 and
+L2 hold, because 12.4 attributes the revoke_only excess to learning. If L1/L2 fail, then the
+12.4 explanation is wrong, and the revoke_only excess comes from conditioning on features I
+thought barely varied.
+
+**Descriptive, not tested.** Collapse modes in gated: blind E+L gaming collapses must be 0,
+and any nonzero count is a bug. recursive_soft capture for blind E+L against conditional α 0.3
+(18/29). Policy medians per cell. The logging gap for blind E+L must be exactly 0, as a
+check.
