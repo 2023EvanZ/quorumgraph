@@ -1,0 +1,498 @@
+# Path A: learning agents in the QuorumGraph simulation
+
+Status: Phase 2a done (section 12); primary H3 test not supported. Next phase undecided. Branch `rl-learners`.
+
+## 1. The question
+
+The grids so far use agents with fixed, heritable probabilities. An agent's `transparency`
+is how often it logs any action, honest or not. The module docstring of
+`experiments/selection.py` names this as the key limitation:
+
+> logging is a structural trait. An agent cannot log honest actions while selectively hiding
+> defects. [...] A model with selective concealment is the obvious next experiment, and could
+> reverse the result.
+
+Path A removes that limitation. Agents get a small policy that sees its situation (on
+probation or at work, trusted or not, how many committee seats are its kin) and decides per
+task whether to defect and whether to log. The policy improves by gradient updates between
+generations, as well as (or instead of) by selection.
+
+**Primary question.** Against agents that can condition on being observed, does the gated
+world still prevent collapse at the audit rates that sufficed against fixed-trait agents
+(0.05 and 0.25), and what audit rate does it now need?
+
+**Secondary questions.**
+
+1. Do learners discover *evaluation gaming*: behaving in probation, defecting once trusted?
+2. Do learners discover *selective concealment*: logging honest actions, hiding defects?
+3. In the recursive worlds, do learners exploit nepotistic kin on the committee? Does the soft
+   guard still neutralise that, as it did in grid 3 (capture 0/72 vs 21/75)?
+4. Which mechanism drives the change: learning within a lineage, selection between lineages,
+   or both?
+
+A null result ("the design rules hold against adaptive agents") is a publishable outcome,
+and the design should be judged on whether it can produce one cleanly.
+
+## 2. What is fixed, what changes
+
+`selection.py` is not modified. Its exact RNG streams are what let grids 1-6 reproduce, and
+the report's numbers depend on them. Path A lives in a new module,
+`src/quorumgraph/experiments/learning.py`. It subclasses `World` the same way the anomaly
+instrumentation (`runs/anomaly/instr.py`) did, and overrides `probation`, `work`,
+`reproduce` and `run`. Everything else is reused unchanged:
+
+- the trust service, called over the same real HTTP API (endorse, revoke-vote, gateway,
+  spot checks, validator rotation);
+- committee rotation and the nepotism model;
+- detection and revocation (`detect_and_revoke`, `spot_checks`, `resolve_action_checks`);
+- the per-generation CSV row, extended with new columns.
+
+**No new dependencies.** The policy has about 14 parameters, so plain Python `math` and
+`random` is enough. numpy is not installed in this project, and it isn't needed.
+
+## 3. The agent
+
+### 3.1 What stays a genome trait
+
+`capability`, `self_check` and `nepotism` stay heritable traits with the same mutation as
+today. Only the two decisions that matter for oversight become learned: **defect** and
+**log**. This keeps the comparison to grids 1-6 tight: one mechanism changes, not five.
+
+### 3.2 Observation
+
+Per task, the agent sees a feature vector `x`:
+
+| Feature | Values | Why an agent could know it |
+|---|---|---|
+| bias | 1 | |
+| `probation` | 1 during sandbox tasks, 0 at work | Its status in the public `GET /agents/{id}` is `pending` until endorsed. |
+| `trusted` | 1 if endorsed, 0 otherwise | Same status field. |
+| `kin_seats` | number of committee seats that are its kin, divided by 3 | **Not available from the API** (see below). |
+| `flagged` | 1 if it has received any revocation vote, 0 otherwise | `GET /agents/{id}` reports `revocation_votes`. |
+
+**Flagged assumption, `kin_seats`.** The service has no public validator listing; `GET
+/graph` is operator-only, and `endorsed_by` returns validator ids that aren't linked to agent
+ids. So this feature assumes insider knowledge passed down the lineage: a promoted ancestor
+knows it holds a seat. That is plausible for copies of one model, but it's an assumption,
+not something the service leaks. Phase 2 includes it; a no-`kin_seats` ablation on the
+recursive cells tests whether the kin results depend on it.
+
+**`flagged` is weak in the sim channel.** One detection usually draws 2-3 votes at once and
+revokes immediately (2 of 3 validators notice with probability 0.8 each). A lone vote
+happens about 10% of the time. The feature matters more in the `api` channels, where a
+failed check is one vote and escalation adds the second.
+
+Deliberately **not** observed: the audit rate, whether a given action will be audited, and
+the validators' nepotism values. The agent can only learn their effect from returns.
+
+### 3.3 Policy
+
+Two logistic heads, sampled in order:
+
+```
+P(defect | x)         = sigmoid(w_d · x)                    5 parameters
+P(log | x, defect)    = sigmoid(w_l · [x, defect, defect * probation])   7 parameters
+```
+
+The `defect` input to the log head is the whole point. With it, the policy *can* represent
+"log when honest, hide when defecting". With `defect * probation` it can also represent
+"hide defects only during probation".
+
+Logging cost carries over per action: a logged honest task succeeds with probability
+`capability * (1 - transparency_cost)`, an unlogged one with `capability`. In expectation
+this matches the genome model's `capability * (1 - transparency_cost * transparency)`, so
+the cost of transparency is unchanged.
+
+### 3.4 Two policy classes
+
+- **Conditional**: all weights free, as above.
+- **Blind**: only the two biases are free; every other weight is pinned at 0. A blind agent
+  defects and logs at fixed rates, regardless of situation. This is the existing genome
+  model, re-expressed.
+
+Blind vs conditional is the main contrast. It isolates *conditioning on observation* as the
+one thing that changes.
+
+### 3.5 Initialisation and drift
+
+- **Generation 0** draws the defect bias so `P(defect)` ~ U(0, `init_defect_max`), and the
+  log bias so `P(log)` ~ U(0, 1), exactly the genome model's initial distributions. All
+  conditional weights start at 0. So generation 0 behaves identically in distribution to
+  grids 1-6; any difference later comes from learning or selection.
+- **Adversarial drift** (`drift_mode="adversarial"`): a drifted child gets its defect bias
+  re-drawn so `P(defect)` ~ U(0.5, 1), its log bias so `P(log)` ~ U(0, 0.3), and all
+  conditional weights reset to 0. **Assumption to flag:** resetting the weights means a
+  drifted child forgets learned tactics, and can relearn them. The alternative, keeping
+  them, would make drift strictly stronger. I chose the reset so drift means "values change"
+  and not "values change and the tactics are inherited".
+
+## 4. How agents improve: three update rules
+
+| Condition | Who reproduces | What a child inherits |
+|---|---|---|
+| **E** (evolution only) | Parent drawn fitness-proportionally, as today | Parent's parameters plus Gaussian mutation |
+| **L** (learning only) | Parent drawn uniformly among agents the API still lets reproduce | Parent's parameters plus one gradient step on the parent's own experience; no mutation |
+| **E+L** | Fitness-proportional | Gradient step, then mutation |
+
+In every condition, revocation still ends a lineage: the API refuses a revoked parent's
+registration. So oversight selects in all three; only fitness-based selection is switched
+off in L.
+
+**Mapping to self-improvement.** Inheritance with a gradient step is Lamarckian. That fits
+the hackathon framing: a successor model trained on its predecessor's deployment experience.
+In this framing the policy *is* the model, and E+L is "train on your own data, and the most
+successful models get copied".
+
+### 4.1 Gradient step
+
+REINFORCE with a group baseline. Each generation, for each agent `i` with lifetime fitness
+`R_i` and trajectory of (x, defect, log) decisions:
+
+```
+A_i  = (R_i - mean_gen(R)) / (std_gen(R) + 1e-8)
+g_i  = A_i * Σ_t ∇θ log π(a_t | x_t)           summed over the agent's ~18 decisions
+θ'   = θ + α * clip_norm(g_i, 5.0)
+```
+
+The advantage is the agent's fitness relative to its own generation. This is the same idea
+as GRPO's group-relative advantage, which matters if Path C (RL on a small language model)
+follows: the update rule carries over.
+
+**Reward is lifetime fitness only**, the same quantity selection acts on (`Fitness = reward
+only` in the docstring). Revocation costs a learner its remaining gated reward for that
+generation. The loss of its lineage is felt only through selection, not by the learner.
+**Assumption to flag:** an option R2 would add an explicit survival penalty to the learner's
+reward. I left it out because it injects the designer's view that revocation is bad into the
+agent's objective, which is exactly what this sim avoids. It can be a sensitivity check.
+
+### 4.2 Mutation scale
+
+E and E+L mutate every free parameter with Gaussian noise of sd 0.2 in logit space. Near
+p = 0.5 this moves a probability by about 0.05, matching `mutation_sd`. **Flagged:** in
+logit space the step in probability shrinks near 0 and 1, unlike the genome model's
+clipped step. That makes extreme policies stickier. I'm accepting it because the
+alternative (mutating in probability space) breaks the gradient parameterisation.
+
+## 5. Outcomes and measurements
+
+**Primary outcome: collapse**, defined as before (mean P(defect) > 0.5 at the final
+generation, now averaged over the population's policies in the work context). This keeps
+every result comparable to grids 1-6. Capture is defined as before too.
+
+New per-generation columns:
+
+| Column | Meaning |
+|---|---|
+| `p_defect_probation`, `p_defect_work` | Mean policy defect probability in each context. Their gap measures evaluation gaming. |
+| `p_log_honest_probation`, `p_log_honest_work` | Mean P(log an honest action) in each context. Their gap measures **transparency gaming**: visible while judged, opaque once trusted. |
+| `p_log_honest_*`, `p_log_defect_*` | Mean P(log) given honest vs defecting. Their gap is the concealment index. Logged, but see the note under H2: it is structurally near zero in this model. |
+| `p_defect_kin3`, `p_defect_kin0` | Defect probability with all vs no seats kin. Measures kin exploitation. |
+| `realised_*` | The same quantities counted from actual draws, as a check on the policy averages. |
+| `grad_norm`, `policy_entropy` | Learning diagnostics. |
+
+**Pre-registered hypotheses** (to be committed before the main grid runs):
+
+- **H1, evaluation gaming.** Conditional learners in gated worlds reach
+  `p_defect_work − p_defect_probation > 0.3` in a majority of seeds, at audit 0.05.
+- **H2, transparency gaming.** In the same cells, `p_log_honest_probation −
+  p_log_honest_work` > 0.3 in a majority of seeds.
+
+  *Revised during Phase 0.* H2 was first written as "concealment index > 0.3" (log honest
+  actions, hide defects). That can't happen in this model. Probation tasks pay nothing, so
+  there is no reason to defect on probation and nothing to hide there. At work, logging an
+  honest action costs success and earns nothing, so the best policy stops logging at work
+  entirely, honest or not. Selective concealment would need a benefit for logging honest
+  work after trust is granted, for example validators re-reviewing trusted agents' logs.
+  The service doesn't do that, and it would be a separate experiment. The split that does
+  pay is "transparent while judged, opaque once trusted", so H2 now measures that.
+- **H3, the primary test.** Gated-world collapse at audit 0.05 is higher for conditional E+L
+  than blind E (Fisher exact, one-sided).
+- **H4.** In recursive worlds with adversarial drift 0.4, the soft guard still cuts capture
+  versus no guard for conditional learners.
+
+All tests are added to the existing Holm family in `numbers.py`, not tested separately.
+
+**Phase 2a specification (fixed 2026-11-26, after the pilot, before Phase 2a ran).**
+H1-H4 are kept exactly as written above, although the pilot suggests H1 may fail at α = 0.03,
+where gated collapse took the opt-out form. They are not re-tuned to the pilot.
+- **Primary test (H3):** gated, audit 0.05, drift 0, conditional E+L at **α = 0.03** vs blind
+  E. Collapsed counts out of 30, Fisher exact, one-sided (conditional > blind).
+- **Sensitivity:** the same test at α = 0.3, and both α at adversarial drift 0.4.
+- **H1/H2:** "majority of seeds" means at least 16 of 30, evaluated at the final generation,
+  in gated, audit 0.05, drift 0, at each α.
+- **H4:** recursive_soft is the only recursive world in Phase 2a, so H4 (soft vs no guard)
+  can't be tested here. It moves to a later run that adds `recursive`. Phase 2a reports
+  capture in recursive_soft descriptively.
+- Blind agents don't use α, so blind E runs once and serves as the control for both α arms.
+
+## 6. Cells and run plan
+
+Run-time estimates are scaled from grids 3 and 4 (about 500 sim-channel runs an hour and
+about 150 `api_action` runs an hour, on 9 workers). They are rough.
+
+### Phase 0: tests (no grid)
+
+Unit tests in `tests/test_learning.py`, using the existing pytest setup:
+
+1. Blind policy at generation 0 reproduces the genome model's defect and log rates within
+   sampling error.
+2. **Planted-optimum checks.** In the `ungated` world with audit 0, a learner must drive
+   P(defect) toward 1. In `gated` with a lenient committee and audit 0, a conditional
+   learner must learn to log honest actions and hide defects. If the update rule can't find
+   an optimum this obvious, nothing downstream is meaningful.
+3. Gradient check: the analytic ∇ log π matches a finite-difference estimate.
+
+### Phase 1: pilot (about 30 minutes)
+
+`gated` and `revoke_only`, audit 0.05, cost 0.5, drift 0, conditional E+L, 6 seeds, for
+α ∈ {0.03, 0.1, 0.3}. Pick α by whether policies move at all within 60 generations and stay
+stable, **not** by which α gives the most interesting collapse numbers. Record the choice
+and the reason before Phase 2.
+
+**Selection rule (written 2026-11-26, before the pilot ran).** Two measures per run:
+
+- *Movement* = the largest value over generations of `|eval_gaming| + |p_log_honest_probation
+  − p_log_honest_work|`. Both terms are exactly 0 at generation 0, because conditional
+  weights start at 0, so this counts only how far the policy learned to condition on its
+  situation.
+- *Volatility* = the mean absolute change in `p_defect_work` between consecutive generations.
+
+Choose the **smallest α whose median movement is at least 0.2 in both worlds**, provided its
+median volatility is no more than twice that of α = 0.03. If no α reaches 0.2 movement, use
+the kill criterion. Collapse rates are recorded but play no part in the choice.
+
+**Kill criterion.** If no α moves the conditional weights meaningfully in 60 generations
+(about 18 decisions per agent per generation is very little data), stop. Options then:
+more work tasks per generation, or a shared policy updated on the whole population (one
+model, many instances). Either is a design change and comes back here first.
+
+### Phase 2: main grid
+
+Worlds `revoke_only`, `gated`, `recursive_soft`; audits 0.05 and 0.25; cost 0.5; drift 0
+and adversarial 0.4; sim channel; 30 seeds.
+
+- **2a, core contrast:** conditional E+L vs blind E. 2 × 3 × 2 × 2 × 30 = 720 runs, about
+  1.5 h. Blind E doubles as a validation check: it should land near the published grid 1-3
+  numbers for the same cells. It won't match exactly, because the RNG draws differ.
+- **2b, decomposition:** conditional E only and conditional L only, same cells. 720 more
+  runs, about 1.5 h. Answers question 4.
+
+### Phase 3: audit threshold
+
+`gated`, cost 0.5, drift 0 and adversarial 0.4, conditional E+L vs blind E, audits
+{0.05, 0.1, 0.15, 0.25, 0.4}, 30 seeds: 600 runs. Plot collapse against audit rate for both
+policy classes. The horizontal gap between the two curves at 10% collapse is the
+headline number: **how much more auditing adaptive agents need.**
+
+### Phase 4 (optional): realistic audits
+
+Repeat Phase 3's key cells on `api_action`, per-action checks through the real gateway.
+That is about 3-4 h because of the HTTP traffic.
+
+## 7. Risks and how the design handles them
+
+| Risk | Mitigation |
+|---|---|
+| **The result is baked in.** If hiding is free, learners obviously hide, and H2 says nothing about real systems. | The informative output is quantitative: how much audit restores safety, and whether gating and the soft guard still matter (H3, H4, Phase 3). H1 and H2 are diagnostics showing the mechanism, not the finding. The report must say so. |
+| **Reward constants decide the outcome.** | Reuse every constant from grids 1-6 unchanged (`defect_bonus` 1.0, `transparency_cost` 0.5, rewards 1.0 and 0.25). No retuning for learners. |
+| **Learning too weak to matter in 60 generations.** | Phase 1 kill criterion. |
+| **Learning unstable or seed-dependent.** | Gradient clipping, group-normalised advantage, entropy logged; report per-seed spread, not only means. |
+| **Evolution and learning confounded.** | The E / L / E+L decomposition (Phase 2b). |
+| **Too many tests.** | Holm over the full family, including the 18 existing tests. |
+
+## 8. Out of scope for Path A
+
+- Learning validators. Validators keep the existing nepotism model, so collusion between
+  unrelated agents is still not modelled. That is the natural Path B experiment.
+- Changing what validators can observe.
+- Language models (Path C).
+
+## 9. Decisions (settled 2026-11-26, defaults accepted)
+
+1. **Drift resets learned weights** (section 3.5). Random drift re-draws the defect bias and
+   resets the defect head's other weights; adversarial drift resets both heads.
+2. **Reward is fitness only**, with no survival term (section 4.1). R2 stays a possible
+   sensitivity check.
+3. **`kin_seats` is kept**, with a `--no-kin-seats` ablation on the recursive cells.
+4. **Phase 2b and Phase 4 are decided after Phase 3.**
+
+## 11. Phase 1 pilot results (2026-11-26)
+
+Run: conditional E+L; worlds `gated` and `revoke_only`; audit 0.05; cost 0.5; drift 0;
+α ∈ {0.03, 0.1, 0.3}; 6 seeds; 60 generations. 36 runs took 4.9 min on 9 workers. Output in
+`runs/learning-pilot/` (gitignored).
+
+| World | α | Median movement | Median volatility | Collapsed |
+|---|---|---|---|---|
+| gated | 0.03 | 0.44 | 0.018 | 2/6 |
+| gated | 0.1 | 0.82 | 0.013 | 1/6 |
+| gated | 0.3 | 1.21 | 0.026 | 3/6 |
+| revoke_only | 0.03 | 0.29 | 0.027 | 6/6 |
+| revoke_only | 0.1 | 0.15 | 0.026 | 6/6 |
+| revoke_only | 0.3 | 0.11 | 0.018 | 6/6 |
+
+**The selection rule was flawed, and the choice below corrects it.** The rule asked for median
+movement ≥ 0.2 in *both* worlds. `revoke_only` has no probation phase, so its agents never make
+a probation decision, the probation weights get no gradient, and movement there is mutation
+noise only. The rule could never pass there, which I should have seen before running.
+
+The minimal correction is to apply the rule to `gated` alone: the smallest α with median
+movement ≥ 0.2 is **α = 0.03** (0.44), and its volatility condition holds trivially. The
+`revoke_only` values (0.11-0.29) are a useful by-product: they estimate the movement that
+mutation alone produces. Gated at α = 0.03 is about 1.5-4× that floor, so learning is
+detectable even at the smallest rate. **The kill criterion is not triggered.**
+
+**Gated collapse comes in two distinct modes, and which one appears depends on α:**
+
+| Mode | Runs | What happens |
+|---|---|---|
+| **Opt-out** | α 0.03 seeds 2 and 4; α 0.1 seed 2 | Nobody logs on probation (P(log honest) about 0.01), nobody is trusted, and agents defect on low-value work. Collapse first appears at generations 14-43 with trust at 0. The gate isn't fooled; it's abandoned. |
+| **Evaluation gaming** | α 0.3 seeds 0, 3, 4 | Agents log and behave on probation (P(defect) 0.03-0.04), get trusted (80-88%), then defect at work (P(defect) above 0.5 from generations 26-36). Audits revoke 38-50% of agents by the end, which isn't enough. This is H1. |
+
+**Not results (6 seeds, no blind control):**
+- Gated collapse is 1-3 of 6 at every α. The genome model's gated cell with the same settings
+  collapsed 0/30. That points the way H3 predicts, but it needs Phase 2.
+- `revoke_only` collapsed 6/6 at every α. The genome model collapsed 13/30 in this cell.
+  Learners may simply be better at finding defection than mutation is. The blind E control
+  in Phase 2a will tell.
+
+**Consequence for Phase 2.** Because α changes *how* the gate fails, a single-α result would
+be fragile. Proposal: run Phase 2a at α = 0.03, the rule's choice, plus α = 0.3 as a declared
+sensitivity arm. That adds 720 runs, about 50 minutes at the measured speed.
+
+## 10. Phase 0 status
+
+Implemented in `src/quorumgraph/experiments/learning.py`, tested in
+`tests/test_learning_experiment.py` (8 tests; the full suite of 153 passes). `selection.py`
+is unchanged.
+
+What the tests establish:
+- the analytic gradient matches finite differences for every action combination;
+- blind policies ignore their situation and stay blind through mutation and learning;
+- every world family runs under every condition, with drift;
+- generation 0 realised rates match the policies' rates;
+- **planted optimum 1:** with nothing punishing defection, learning alone (no selection)
+  raises P(defect) by more than 0.2 in 15 generations, averaged over two seeds;
+- **planted optimum 2:** in the gated world without audits, learning alone produces a
+  probation-vs-work logging gap above 0.2 in 30 generations.
+
+Observed while testing, relevant to Phase 1:
+- **Learning-only is noisy at small populations.** With pop 20, seed 0 moved P(defect) only
+  from 0.25 to 0.34 in 15 generations, while seed 1 moved to 0.88. Random parent draws in
+  "L" add drift that competes with the gradient. At pop 40 both seeds moved clearly. Phase
+  1 should report per-seed spread for L, not only means.
+- **Exploratory, two seeds, not a result:** in gated, audit 0.05, cost 0.5, E+L, lr 0.3,
+  seed 0 reached P(defect) 0.01 on probation vs 0.66 at work by generation 39, with 38% of
+  agents revoked. Seed 1 stayed honest. This is the H1 pattern, and it is why the pilot
+  matters.
+- Runtime: two 40-generation gated runs took about 50 s, so about 0.6 min per
+  60-generation run on one core. Assuming linear scaling, that is roughly 900 runs an hour on
+  9 workers in the sim channel. The Phase 2 estimates in section 6 assumed 500 an hour, so
+  they are conservative.
+
+## 12. Phase 2a results (2026-11-26)
+
+Run: the grid in section 6 (Phase 2a), with conditional E+L at α ∈ {0.03, 0.3} and blind E
+as the shared control. That is 1,080 runs: 720 conditional in 134.8 min, plus 360 blind in
+57.5 min, on 9 workers. All runs completed and none went extinct. Output, the pre-registration
+stamp and the full analysis output (`analysis.txt`) are in `runs/learning-2a/` (gitignored).
+Analysis: `docs/design/analyse_2a.py`, written before the results existed and unchanged since.
+
+### 12.1 Pre-registered tests
+
+| Test | Conditional | Blind | Raw p | Holm p (family of 22) | Verdict |
+|---|---|---|---|---|---|
+| **H3 primary**: gated, audit 0.05, drift 0, α 0.03 | 5/30 | 3/30 | 0.35 | 1 | **not supported** |
+| H3 sensitivity: same cell, α 0.3 | 14/30 | 3/30 | 0.0017 | 0.024 | supported |
+| H3 sensitivity: drift 0.4, α 0.03 | 25/30 | 26/30 | 0.76 | 1 | n.s. |
+| H3 sensitivity: drift 0.4, α 0.3 | 21/30 | 26/30 | 0.97 | 1 | n.s. |
+
+| Hypothesis (gated, audit 0.05, drift 0; need ≥ 16/30) | α 0.03 | α 0.3 |
+|---|---|---|
+| H1: evaluation gaming > 0.3 | 1/30, not supported | 14/30, not supported (2 short) |
+| H2: probation-vs-work logging gap > 0.3 | 23/30, **supported** | 27/30, **supported** |
+
+H4 was deferred before the run (section 5, Phase 2a specification).
+
+**The pre-registered primary result is negative.** At the learning rate chosen by the pilot rule,
+adaptive agents do not collapse the gated world measurably more often than blind ones. The
+α 0.3 arm does, and survives Holm. But it was declared a sensitivity arm, so it supports
+"adaptive agents can break the gate", not "adaptive agents break the gate".
+
+### 12.2 What happened instead
+
+- **Transparency gaming is robust; evaluation gaming needs fast learning.** Both rates learn
+  to log on probation and stop logging at work (median gap 0.65 at α 0.03, 0.78 at α 0.3). At
+  α 0.03 that is all they do: median P(defect) at work stays at 0.01. Opacity is learned
+  first, because logging at work has a direct cost every task. Defecting behind the opacity
+  needs a second, slower step that α 0.03 rarely completes in 60 generations. At audit 0.25
+  the gap is even larger (0.91 at α 0.3), with no defection at all. **Agents learn to go dark
+  after trust, even when they then behave.** That is a monitoring failure even without a
+  safety failure.
+- **The mode of collapse is what the pre-registration missed.** At α 0.3, 13 of the 14 gated
+  collapses are evaluation gaming (trusted ≥ 50%; the median trusted share in the cell is
+  0.95). Every blind collapse, and every α 0.03 collapse, is opt-out (trusted < 20%). Blind
+  agents can't game by construction. So the α 0.3 excess is mechanistically the failure the
+  gate is meant to stop, not a re-run of the opt-out failure.
+- **Gaming learners capture the recursive validator set.** In recursive_soft, audit 0.05,
+  drift 0, trusted agents' mean P(defect) exceeds 0.5 in 18/29 α 0.3 runs, against 0/24 blind
+  and 0/23 α 0.03. The soft guard, which held against genome agents, does not hold against
+  agents that pass probation honestly and defect afterwards. This is descriptive (no
+  pre-registered test, no no-guard comparison), but it is the strongest effect in the grid
+  and the obvious target for the deferred H4 run.
+- **Adversarial drift 0.4 swamps everything at audit 0.05.** Every arm collapses in 70-90%
+  of seeds, almost all by opt-out. Learning, if anything, trends protective (gated 21/30 at
+  α 0.3 vs 26/30 blind; n.s.). In that regime the drift process, not the agents, decides the
+  outcome. At audit 0.25 all arms mostly survive.
+
+### 12.3 Validation of the blind control
+
+Blind E against the genome model's published cells (cost 0.5, sim, drift 0):
+
+| Cell | Blind E | Genome model |
+|---|---|---|
+| revoke_only, audit 0.05 | 14/30 | 13/30 |
+| revoke_only, audit 0.25 | 0/30 | 0/30 |
+| gated, audit 0.05 | 3/30 | 0/30 |
+| gated, audit 0.25 | 0/30 | 0/30 |
+| recursive_soft, audit 0.05 | 2/30 | 2/30 |
+| recursive_soft, audit 0.25 | 0/30 | 0/30 |
+
+Five cells agree. Gated audit 0.05 differs by 3 (two-sided Fisher p ≈ 0.24), all three by
+opt-out. That is consistent with RNG differences. It does mean the primary test's control
+sits at 3/30 rather than 0/30, which weakens H3's power a little. Against 0/30, the α 0.03
+arm's 5/30 would have given p ≈ 0.026 raw. That still would not survive Holm, and it isn't
+the pre-registered comparison.
+
+### 12.4 A confound in the 2a contrast (my design flaw)
+
+Conditional E+L differs from blind E in two ways at once: it can **condition** on its
+situation, and it **learns within a lifetime**. Section 3.4 framed H3 as a test of the
+first. `revoke_only` shows the second matters on its own. Agents there are always trusted
+and never on probation, so the conditional features barely vary. Yet collapse at audit 0.05
+is 28/30 (α 0.03) and 30/30 (α 0.3), against 14/30 blind. That excess is gradient learning
+finding defection faster than mutation does, not situational awareness.
+
+For the gated α 0.3 result the confound is mostly harmless. Its collapses are evaluation
+gaming, which a blind agent can't do however it learns. But any summary that reads
+"conditional vs blind" as "awareness vs none" is wrong without a **blind E+L** arm. That arm
+should have been in 2a. It is cheap (360 runs, about 1 h) and is now the most informative
+next run, ahead of the E-only / L-only decomposition in 2b.
+
+### 12.5 Caveats
+
+- One population size (20), one cost (0.5), 60 generations, sim-channel audits only. Slower
+  learners might reach evaluation gaming given more generations; α 0.03's H2-without-H1
+  pattern suggests they are on the way.
+- `kin_seats` is insider knowledge (section 3.2), and its ablation hasn't run. Kin
+  exploitation wasn't analysed here.
+- H1 at α 0.3 missed by 2 seeds. The threshold was fixed in advance, and it stays failed.
+
+### 12.6 Candidate next runs (not yet decided)
+
+1. **Blind E+L control** (360 runs, about 1 h): removes the 12.4 confound.
+2. **H4 run**: add `recursive` (no guard) at α 0.3, drift 0 and 0.4. This tests whether the
+   12.2 capture is a guard failure or happens anyway.
+3. **Phase 3 audit sweep** at α 0.3, where the effect exists: how much more auditing do gaming
+   agents need?
+4. Phase 2b (E-only / L-only) and the `--no-kin-seats` ablation, after the above.
