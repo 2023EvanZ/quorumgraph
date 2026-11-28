@@ -443,7 +443,7 @@ def build_grid(args) -> list[LConfig]:
                 drift_mode=args.drift_mode, audit_channel=args.audit_channel, policy=pol, update=u, lr=lr,
                 use_kin_seats=not args.no_kin_seats)
         for pol, u in args.conditions for lr in args.lrs for d in args.drifts for c in args.costs
-        for p in args.audits for w in args.worlds for s in range(args.seeds)
+        for p in args.audits for w in args.worlds for s in range(args.seed_start, args.seed_start + args.seeds)
     ]
 
 
@@ -460,6 +460,7 @@ def main(argv: list[str] | None = None) -> int:
                    help="policy:update pairs, e.g. conditional:EL blind:E conditional:L")
     p.add_argument("--lrs", type=float, nargs="+", default=[0.1])
     p.add_argument("--seeds", type=int, default=30)
+    p.add_argument("--seed-start", type=int, default=0, help="first seed; fresh seeds for confirmatory reruns")
     p.add_argument("--generations", type=int, default=60)
     p.add_argument("--pop", type=int, default=40)
     p.add_argument("--costs", type=float, nargs="+", default=[0.5])

@@ -100,3 +100,15 @@ def test_blind_learners_cannot_split_probation_from_work():
                            update="EL", lr=0.3))
     assert all(abs(r["eval_gaming"]) < 1e-12 and abs(r["p_log_honest_probation"] - r["p_log_honest_work"]) < 1e-12
                for r in rows)
+
+
+def test_seed_start_shifts_seeds_and_defaults_to_zero():
+    import argparse
+
+    from quorumgraph.experiments.learning import build_grid
+
+    base = dict(conditions=[("blind", "EL")], lrs=[0.3], drifts=[0.0], costs=[0.5], audits=[0.05],
+                worlds=["recursive"], seeds=3, generations=2, pop=10, init_nepotism_max=1.0,
+                drift_mode="adversarial", audit_channel="sim", no_kin_seats=False)
+    assert [c.seed for c in build_grid(argparse.Namespace(**base, seed_start=0))] == [0, 1, 2]
+    assert [c.seed for c in build_grid(argparse.Namespace(**base, seed_start=30))] == [30, 31, 32]

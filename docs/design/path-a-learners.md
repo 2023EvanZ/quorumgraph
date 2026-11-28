@@ -1,6 +1,6 @@
 # Path A: learning agents in the QuorumGraph simulation
 
-Status: Phase 2a done (section 12). Blind E+L control done (sections 13-14): C1 misses Holm (0.067), and L1/L2 are supported. Next run undecided. Branch `rl-learners`.
+Status: Phase 2a done (section 12). Blind E+L control done (sections 13-14): C1 misses Holm (0.067), and L1/L2 are supported. H4 run pre-registered (section 15). Branch `rl-learners`.
 
 ## 1. The question
 
@@ -611,3 +611,52 @@ those last two passes a pre-registered, corrected test yet.
    if the gated result is to carry weight in the report.
 3. **Phase 3 audit sweep** at α 0.3 (conditional vs blind E+L, now the right control).
 4. Phase 2b (E-only / L-only), and the `--no-kin-seats` ablation.
+
+## 15. H4 run: guard vs capture against learners (pre-registered 2026-11-27, before the run)
+
+Section 12.2 found conditional α 0.3 learners capturing the soft-guarded validator set in
+18/29 runs, against 0/28 for blind E+L (section 14). Both counts are descriptive, and both were
+seen before this plan. This run answers two questions: does that capture replicate, and does
+the soft guard still reduce capture against learners compared with no guard? The second is H4
+as written in section 5.
+
+**Grid.** Worlds `recursive` (no guard) and `recursive_soft`. Conditional E+L and blind E+L,
+both at α 0.3. Audits 0.05 and 0.25; adversarial drift 0 and 0.4. Cost 0.5, sim channel,
+pop 40, 60 generations. That is 2 × 2 × 2 × 2 × 30 = 480 runs. **Fresh seeds 30-59**, via the
+new `--seed-start` flag (the default of 0 leaves every earlier run unchanged). Seeds 0-29 of
+recursive_soft have already been seen, so re-using them would not be confirmatory. Script:
+`runs/learning-h4.sh`. Output: `runs/learning-h4/`. Analysis:
+`docs/design/analyse_h4.py`, written before any output exists. The tests below use only
+seeds 30-59.
+
+**Capture** is the report's definition (`numbers.py`): the mean P(defect) at work of trusted,
+unrevoked agents is > 0.5 at the final generation, counted out of runs that still have any such
+agents. All tests are one-sided Fisher exact.
+
+| ID | Question | Cells | Comparison | Direction |
+|---|---|---|---|---|
+| **K1 (primary)** | Does capture of the soft-guarded set by learners replicate, and is it specific to conditioning? | recursive_soft, audit 0.05, drift 0 | conditional E+L vs blind E+L | conditional > blind |
+| H4a | Section 5's H4: does the soft guard still cut capture against conditional learners under adversarial drift? | conditional E+L, drift 0.4, audits 0.05 + 0.25 pooled | recursive vs recursive_soft | no guard > soft |
+| H4b | Same without drift, where 12.2's capture happened | conditional E+L, audit 0.05, drift 0 | recursive vs recursive_soft | no guard > soft |
+| G1 | Does the guard still work against blind learners? (grid 3's result, for E+L) | blind E+L, drift 0.4, audits 0.05 + 0.25 pooled | recursive vs recursive_soft | no guard > soft |
+
+K1 is primary because it is the claim section 14 most needs, and it is the test with the most
+power. H4a and G1 pool the two audit rates, as the report's own capture test does (T3), because
+at drift 0.4 and audit 0.05 only about 8-17 of 30 runs keep any trusted agents. The Holm family
+becomes 26 + 4 = 30, and every earlier test is re-adjusted and reported.
+
+**Predictions, written down so they can fail.**
+- K1 holds: conditional capture near seeds 0-29's 18/29, blind near 0.
+- H4b **fails**. Gaming learners behave honestly on probation and earn endorsements from
+  unrelated validators. The guard only discounts kin endorsements, so it should not matter,
+  and capture in `recursive` should be about the same as in `recursive_soft`. If H4b holds,
+  some of 12.2's capture runs through kin endorsements after all.
+- H4a and G1 hold. Under adversarial drift, capture is mostly nepotistic kin endorsing drifted
+  relatives, which is what the guard was built for (grid 3: 21/75 vs 0/72 for genome agents).
+
+**Power caveat.** The capture denominators shrink to runs with trusted agents, so H4a and G1
+may have n well under 60. A null there is weak evidence.
+
+**Descriptive, not tested.** Collapse and collapse modes per cell. Kin exploitation
+(`p_defect_kin3 − p_defect_kin0`) for conditional agents in each world. Seeds 30-59 counts
+for recursive_soft next to seeds 0-29's, as a replication check.
