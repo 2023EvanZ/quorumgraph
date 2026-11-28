@@ -109,6 +109,50 @@ def test_seed_start_shifts_seeds_and_defaults_to_zero():
 
     base = dict(conditions=[("blind", "EL")], lrs=[0.3], drifts=[0.0], costs=[0.5], audits=[0.05],
                 worlds=["recursive"], seeds=3, generations=2, pop=10, init_nepotism_max=1.0,
-                drift_mode="adversarial", audit_channel="sim", no_kin_seats=False)
+                drift_mode="adversarial", audit_channel="sim", no_kin_seats=False, missing_log_fines=[0.0])
     assert [c.seed for c in build_grid(argparse.Namespace(**base, seed_start=0))] == [0, 1, 2]
     assert [c.seed for c in build_grid(argparse.Namespace(**base, seed_start=30))] == [30, 31, 32]
+
+
+def test_missing_log_fine_uses_its_own_stream():
+    """With no audits nothing is fined, so turning M1 on must change nothing but the fine column."""
+    base = dict(world="gated", seed=3, pop_size=10, generations=4, audit_prob=0.0, lr=0.3)
+    off, on = run_one(LConfig(**base)), run_one(LConfig(**base, missing_log_fine=5.0))
+    drop = lambda rows: [{k: v for k, v in r.items() if k not in ("api_calls", "missing_log_fine")}  # noqa: E731
+                         for r in rows]
+    assert drop(off) == drop(on)
+    assert all(r["log_fines_per_agent"] == 0 for r in on)
+
+
+def test_missing_log_fine_grid_defaults_to_off():
+    import argparse
+
+    from quorumgraph.experiments.learning import build_grid
+
+    base = dict(conditions=[("conditional", "EL")], lrs=[0.3], drifts=[0.0], costs=[0.5], audits=[0.1],
+                worlds=["gated"], seeds=1, seed_start=0, generations=2, pop=10, init_nepotism_max=1.0,
+                drift_mode="adversarial", audit_channel="sim", no_kin_seats=False)
+    grid = build_grid(argparse.Namespace(**base, missing_log_fines=[0.0, 2.0]))
+    assert [c.missing_log_fine for c in grid] == [0.0, 2.0]
+    assert LConfig().missing_log_fine == 0.0
+
+
+def test_silent_errors_count_unlogged_honest_failures_only():
+    rows = run_one(LConfig(world="gated", seed=0, pop_size=12, generations=3, audit_prob=0.05))
+    assert all(r["silent_errors_per_agent"] >= 0 for r in rows)
+    assert any(r["silent_errors_per_agent"] > 0 for r in rows)
+    assert all(r["log_fines_per_agent"] == 0 for r in rows)
+
+
+def test_planted_optimum_fine_makes_learners_log_at_work():
+    """Gated, heavy log audits with a large fine: not logging at work now costs more than logging,
+    so the probation/work logging gap that appears without the fine should close."""
+    def gap(fine):
+        out = []
+        for seed in (0, 1):
+            rows = run_one(LConfig(world="gated", seed=seed, pop_size=30, generations=30, audit_prob=0.5,
+                                   update="L", lr=0.3, transparency_cost=0.5, missing_log_fine=fine))
+            out.append(rows[-1]["p_log_honest_probation"] - rows[-1]["p_log_honest_work"])
+        return sum(out) / len(out)
+    g0, g5 = gap(0.0), gap(5.0)
+    assert g5 < 0.1 and g5 < g0 - 0.1, (g0, g5)
