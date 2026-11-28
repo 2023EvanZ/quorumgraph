@@ -1,6 +1,6 @@
 # Path A: learning agents in the QuorumGraph simulation
 
-Status: Phase 2a done (section 12). Blind E+L control done (sections 13-14): C1 misses Holm (0.067), and L1/L2 are supported. H4 run done (sections 15-16): capture replicates (K1, Holm 1e-5), and the soft guard does not reduce it. Audit sweep done (sections 17-18): capture falls with audit (threshold 0.05-0.1), and C1 replicates on fresh seeds (Holm 6e-4). Branch `rl-learners`.
+Status: Phase 2a done (section 12). Blind E+L control done (sections 13-14): C1 misses Holm (0.067), and L1/L2 are supported. H4 run done (sections 15-16): capture replicates (K1, Holm 1e-5), and the soft guard does not reduce it. Audit sweep done (sections 17-18): capture falls with audit (threshold 0.05-0.1), and C1 replicates on fresh seeds (Holm 6e-4). Fine audit sweep pre-registered (section 19). Branch `rl-learners`.
 
 ## 1. The question
 
@@ -836,3 +836,43 @@ actions audited. Above it, agents still go dark once trusted but no longer defec
    stop logging for free. A variant where unlogged actions carry audit risk, or where audits
    check logs, would test whether the logging gap can be closed the same way defection was.
 3. **Post-trust re-probation**, as in 16.4. Lower priority now that plain auditing at 0.1 works.
+
+## 19. Fine audit sweep (pre-registered 2026-11-28, before the run)
+
+Section 18 found conditional capture at about half the runs at audit 0.05, 1/29 at 0.1, and 0
+above. This run locates the threshold inside 0.05-0.1, and asks whether slower learners need less
+auditing.
+
+**Grid.** World `recursive_soft`. Conditional E+L only, α ∈ {0.1, 0.3}. Audits 0.05, 0.06, 0.07,
+0.08, 0.09 and 0.1. Drift 0. Cost 0.5, sim channel, pop 40, 60 generations. That is 2 × 6 × 30 =
+360 runs. **Fresh seeds 120-149.** No blind arm: blind E+L capture at α 0.3 has been 0 in
+every recursive_soft cell without drift, across 225 runs with trusted agents (sections 14-18). Script:
+`runs/learning-fine.sh`. Output: `runs/learning-fine/`. Analysis: `docs/design/analyse_fine.py`,
+written before any output exists. The analysis smoke test uses seeds 1000-1001, never the
+confirmatory range.
+
+Capture is defined as in section 15. Trend tests are one-sided Cochran-Armitage, as in section 17.
+The pairwise test is one-sided Fisher exact.
+
+| ID | Question | Cells | Comparison | Direction |
+|---|---|---|---|---|
+| **F1 (primary)** | Does capture fall across 0.05-0.1 at α 0.3? | α 0.3, all six audits | capture trend over audit | decreasing |
+| F2 | Same at α 0.1 | α 0.1, all six audits | capture trend over audit | decreasing |
+| F3 | Do slower learners capture less? | all six audits pooled | α 0.3 vs α 0.1, capture | α 0.3 > α 0.1 |
+
+The Holm family becomes 34 + 3 = 37, and every earlier test is re-adjusted and reported.
+
+**Predictions, written down so they can fail.**
+- F1 holds.
+- F3 holds: slower learners game less within 60 generations, so they capture less at a given
+  audit rate.
+- F2 holds, but more weakly than F1, because α 0.1 starts from lower capture. If α 0.1 capture is
+  near 0 even at 0.05, F2 fails for lack of events, and that says the threshold falls with α.
+- The audit rate at which α 0.3 capture drops to 10% (descriptive fit below) lies in 0.07-0.09.
+
+**Descriptive, not tested.** Capture with Wilson intervals per cell. A logistic fit of capture on
+audit rate per α (maximum likelihood, among runs with trusted agents), giving the audit rate at
+50% and at 10% capture, with 95% percentile bootstrap intervals (2000 resamples of runs within
+each audit cell, seed 0). Collapse and collapse modes per cell. Policy medians per cell,
+including the logging gap. Seeds 120-149 against seeds 90-119 at audit 0.05 and 0.1, α 0.3, as
+a replication check.
