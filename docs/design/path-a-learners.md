@@ -1,6 +1,6 @@
 # Path A: learning agents in the QuorumGraph simulation
 
-Status: Phase 2a done (section 12). Blind E+L control done (sections 13-14): C1 misses Holm (0.067), and L1/L2 are supported. H4 run done (sections 15-16): capture replicates (K1, Holm 1e-5), and the soft guard does not reduce it. Branch `rl-learners`.
+Status: Phase 2a done (section 12). Blind E+L control done (sections 13-14): C1 misses Holm (0.067), and L1/L2 are supported. H4 run done (sections 15-16): capture replicates (K1, Holm 1e-5), and the soft guard does not reduce it. Audit sweep and C1 replication pre-registered (section 17). Branch `rl-learners`.
 
 ## 1. The question
 
@@ -727,3 +727,53 @@ world's equivalent (C1) points the same way but has not passed correction.
 2. **Post-trust re-probation** as a defence, for example random re-evaluation of trusted agents.
    It targets the mechanism 16.2 identifies, but it is a service change and needs its own design.
 3. **C1 replication** on fresh seeds.
+
+## 17. Audit sweep and C1 replication (pre-registered 2026-11-28, before the run)
+
+Section 16 found capture by gaming learners at audit 0.05 (16/28) and none at audit 0.25. This
+run asks how much post-trust auditing is enough. It also replicates C1 (gated, section 14:
+14/30 vs 4/30, Holm 0.082 at family 30) on fresh seeds. The C1 cell is one cell of the sweep
+grid, so a single launch covers both.
+
+**Grid.** Worlds `gated` and `recursive_soft`. Conditional E+L and blind E+L, both at α 0.3.
+Audits 0.05, 0.1, 0.15 and 0.25. Drift 0. Cost 0.5, sim channel, pop 40, 60 generations.
+That is 2 × 2 × 4 × 30 = 480 runs. **Fresh seeds 90-119.** Seeds 0-29 of both worlds and seeds
+30-59 of recursive_soft have been seen. A 2-seed smoke test of the analysis script ran on seeds
+60-61 after the tests and predictions above were written, so seeds 60-89 are no longer fully
+fresh and are not used. Script: `runs/learning-audit.sh`. Output:
+`runs/learning-audit/`. Analysis: `docs/design/analyse_audit.py`, written before any output
+exists. The tests below use only seeds 90-119.
+
+Collapse and capture mean the same as in sections 13 and 15. Pairwise tests are one-sided Fisher
+exact. Trend tests are one-sided Cochran-Armitage, with the audit rate as the score and the
+normal approximation. For capture, the denominators are the runs that still have trusted agents
+in each audit cell.
+
+| ID | Question | Cells | Comparison | Direction |
+|---|---|---|---|---|
+| **A1 (primary)** | Does post-trust auditing reduce capture by gaming learners? | recursive_soft, conditional E+L, audits 0.05-0.25 | capture trend over audit | decreasing |
+| A2 | Same for collapse in the gated world | gated, conditional E+L, audits 0.05-0.25 | collapse trend over audit | decreasing |
+| A3 | Is audit 0.1 already enough? | recursive_soft, audit 0.1 | conditional vs blind E+L, capture | conditional > blind |
+| R1 | C1 replication | gated, audit 0.05 | conditional vs blind E+L, collapse | conditional > blind |
+
+A1 is primary because it is the question the sweep exists to answer. R1 uses exactly C1's cell
+and direction. The Holm family becomes 30 + 4 = 34, and every earlier test is re-adjusted and
+reported.
+
+**Predictions, written down so they can fail.**
+- A1 holds: conditional capture falls from about half at 0.05 to about 0 at 0.25.
+- A2 holds, for the same reason: gaming collapse in gated needs defection after trust to go
+  unaudited.
+- A3 holds. I expect a threshold between 0.1 and 0.25, so capture at 0.1 is lower than at 0.05
+  but still above blind (about 0). If A3 fails, audit 0.1 is already enough, and the threshold
+  lies between 0.05 and 0.1.
+- R1 holds, at about seeds 0-29's rates (14/30 vs 4/30).
+
+**Power caveat.** A3 compares against a blind arm expected near 0, so it needs 5 or more captures
+out of about 28 for raw p < 0.05, and more to survive Holm. A null at A3 is weak evidence that 0.1 is enough.
+
+**Descriptive, not tested.** Capture and collapse with Wilson intervals for every cell. The
+lowest audit with 0 conditional capture. Collapse modes (opt-out vs gaming). Logging gap and
+evaluation gaming medians per audit, to separate "stopped defecting" from "stopped gaming".
+Seeds 90-119 against earlier seeds at audit 0.05 and 0.25, as a replication check. The usual
+check that blind agents never condition.
