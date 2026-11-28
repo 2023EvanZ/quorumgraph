@@ -1,6 +1,6 @@
 # Path A: learning agents in the QuorumGraph simulation
 
-Status: Phase 2a done (section 12). Blind E+L control done (sections 13-14): C1 misses Holm (0.067), and L1/L2 are supported. H4 run done (sections 15-16): capture replicates (K1, Holm 1e-5), and the soft guard does not reduce it. Audit sweep done (sections 17-18): capture falls with audit (threshold 0.05-0.1), and C1 replicates on fresh seeds (Holm 6e-4). Fine audit sweep pre-registered (section 19). Branch `rl-learners`.
+Status: Phase 2a done (section 12). Blind E+L control done (sections 13-14): C1 misses Holm (0.067), and L1/L2 are supported. H4 run done (sections 15-16): capture replicates (K1, Holm 1e-5), and the soft guard does not reduce it. Audit sweep done (sections 17-18): capture falls with audit, and C1 replicates on fresh seeds (Holm 6e-4). Fine audit sweep done (sections 19, 21): capture falls smoothly with audit (10% at about 0.10 for α 0.3) and faster learners need more. Going-dark design draft and M1 build (section 20). Branch `rl-learners`.
 
 ## 1. The question
 
@@ -876,3 +876,120 @@ audit rate per α (maximum likelihood, among runs with trusted agents), giving t
 each audit cell, seed 0). Collapse and collapse modes per cell. Policy medians per cell,
 including the logging gap. Seeds 120-149 against seeds 90-119 at audit 0.05 and 0.1, α 0.3, as
 a replication check.
+
+## 20. Going dark after trust: design draft (not pre-registered, 2026-11-28)
+
+Section 18 found that auditing at 0.1 stops defection but not "going dark": conditional learners
+log honest work on probation and stop logging once trusted (logging gap about 0.9). This section
+asks whether that matters, and how to test a fix. It is a draft for review, not a plan of record.
+
+### 20.1 Why agents go dark: it is rational in this model
+
+In `learning.py`, logging an honest work task cuts its success probability by `transparency_cost`
+(0.2), so it costs about 0.2 × capability × reward. After probation, a log buys nothing:
+- Validators read logs only on probation. Trust, once granted, is never re-checked against logs.
+- A logged defect is always detected, so a policy that defects simply does not log defects (the
+  log head sees the defect bit). That holds at any audit rate.
+- An unlogged defect is caught only by audit, with probability `audit_prob`. Logging honest work
+  doesn't change that.
+
+So at work, not logging dominates for every agent. Blind agents keep paying the cost only because
+they can't tell work from probation. **As measured, the logging gap is not a failure in this
+model.** It is the correct response to logs that have no use after trust. It becomes a failure only
+in a world where post-trust logs carry oversight value, which this sim does not model.
+
+### 20.2 What would make it matter: silent errors
+
+Real logs do more than confess defects. They let others catch honest mistakes. The sim already
+draws honest task failures (`task_succeeds_logged`). Proposed outcome: a **silent error** is an
+honest work task that fails and was not logged. A logged failure is visible to reviewers and is
+fixed, so it is not one. Silent errors are counted only, not paid: they don't enter fitness,
+so they draw no randomness and leave every existing run's dynamics unchanged. This puts the
+transparency cost on the agent and the benefit on everyone else, which is the real-world shape
+of the problem.
+
+With that outcome, existing runs can already say how many silent errors going dark causes: this
+needs a re-run, since the column isn't logged yet, but no new mechanism.
+
+### 20.3 Candidate fixes
+
+| Option | Mechanism | Change needed | Predicted effect |
+|---|---|---|---|
+| **M1 missing-log audit (recommended first)** | Each unlogged work action is audited with `audit_prob`. If audited, the agent pays a fine `F` (in task rewards) | `learning.py` only, behind a new flag so default runs are unchanged | Logging at work pays when `audit_prob × F > 0.2 × capability × reward`. At audit 0.1 and capability 0.6-0.7 (it starts uniform on 0.3-0.9 and evolves), the threshold is F ≈ 1.2-1.4. This is a clean prediction to test |
+| M2 missing-log flag | As M1, but an audited missing log counts as a detection (revocation votes) | `learning.py`, behind a flag | Much stronger than M1, since losing trust costs all future gated reward. Risk: honest agents with a little logging slack get revoked too (false positives) |
+| M3 trust renewal | Trusted agents are re-endorsed each generation from a sample of their work logs | Trust service and sim: a re-endorsement or expiry path in the API | Closes the gap at the source, and is the same mechanism as post-trust re-probation (16.4). Largest change; needs its own design |
+| M0 cost ablation (control) | `transparency_cost` 0 | none (an existing parameter) | The gap should drift to no preference. That confirms 20.1's explanation and needs no new code |
+
+### 20.4 Proposed first run (to pre-register once the design is agreed)
+
+1. Add the `silent_errors_per_agent` column (counting only; a test that default runs reproduce
+   byte for byte).
+2. Add M1 behind `--missing-log-fine F` (default off; a test that the default draws no extra
+   randomness).
+3. Grid: recursive_soft, conditional E+L at α 0.3, audit 0.1, `F` ∈ {0, 1, 2, 4}, plus M0
+   (cost 0, F 0). Fresh seeds, 30 each: 150 runs, about 30 minutes.
+4. Tests: (a) the logging gap falls with F (trend); (b) silent errors fall with F (trend);
+   (c) M0's gap is smaller than F 0's at cost 0.2. Prediction: the gap closes between F 1 and 2,
+   at the threshold in 20.3.
+
+**Implementation status (worktree `../qg-going-dark`, branch `going-dark-m1`, uncommitted).** Steps 1-2
+are built. `silent_errors_per_agent` and `log_fines_per_agent` are new columns, and
+`--missing-log-fines F...` adds M1 to the grid. The fine draws from its own RNG stream (seed × 15485863 + 3),
+so turning it on changes no other draw. Selection weights clamp fitness at 0, which changes nothing
+when fitness is non-negative, as it always is without fines. Checks: a 192-row default grid matches
+the pre-change code on all 57 shared columns, and the full test suite passes. A planted-optimum test
+(gated, log audits 0.5, fine 5) closes the logging gap: mean 0.37 without the fine, -0.11 with it.
+
+**Open questions for review.** Is M1's fine realistic, or should only M2/M3 count as deployable
+defences? Should silent errors also cost the agent a little, so the externality isn't fully
+external? Does M3 belong in Path A, or in the service work it would need anyway?
+
+## 21. Fine audit sweep results (2026-11-28)
+
+360 runs on seeds 120-149 in 93.5 min on 10 workers. All completed and none ended early. The
+analysis script and `learning.py` match the hashes in `runs/learning-fine/prereg.txt`. This doc
+changed after the stamp (section 20 was drafted during the run). The version at the stamped commit
+67e8e23 matches the stamped hash, so sections 1-19 are as pre-registered. Full output is in
+`runs/learning-fine/analysis.txt` (gitignored). The M1 code (section 20) lives on a separate
+branch and was not used.
+
+### 21.1 Pre-registered tests
+
+| Test | Counts (capture, audit 0.05 → 0.1) | Raw p | Holm p (family of 37) | Verdict | Prediction |
+|---|---|---|---|---|---|
+| **F1 primary**: α 0.3, capture trend over audit | 16/26, 18/29, 11/28, 9/28, 5/30, 3/30 | 4.7e-08 | 1.5e-06 | **supported** | right |
+| F2: α 0.1, capture trend over audit | 8/28, 3/28, 4/30, 2/27, 1/26, 2/29 | 0.0045 | 0.086 | not supported | wrong (predicted to hold, weakly) |
+| F3: α 0.3 vs α 0.1, audits pooled | 62/171 vs 20/168 | 1e-07 | 3.2e-06 | **supported** | right |
+
+The descriptive prediction was also wrong. The fitted audit rate at 10% capture for α 0.3 is
+**0.103** (bootstrap 95% 0.091-0.120), not 0.07-0.09. The rate at 50% capture is 0.063
+(0.055-0.070). For α 0.1 the 10% point is 0.076 (0.060-0.101). Its 50% point lies below the
+grid, since α 0.1 capture is under 30% even at 0.05.
+
+Earlier verdicts are unchanged at family size 37. C1 on seeds 0-29 stays n.s. (0.086), R1 rejects
+(6.7e-04), and K1, A1, A2, H3 α 0.3 and L1/L2 reject. The report's other 17 verdicts hold, and
+"real adv 0.4 audit 0.25 collapse, no guard vs soft" stays at Holm 0.086.
+
+### 21.2 What the run shows
+
+- **The decline is gradual, not a step.** At α 0.3, capture falls steadily from about 60% at
+  0.05-0.06 to 10% at 0.1. Section 18's 1/29 at 0.1 was at the low end. Pooling both seed sets,
+  capture at 0.1 is 4/59 (7%). The section 18 summary needs a correction: audit 0.1 cuts capture
+  to roughly 5-10%, not to about zero. Zero needs about 0.15 (0/28 there in section 18).
+- **Slower learners need less auditing.** At α 0.1, capture is 8/28 at 0.05 and 1-4 per cell
+  above it. Pooled over audits, that is 20/168 against 62/171 at α 0.3. The audit rate needed for
+  10% capture drops from about 0.10 to about 0.08. Slower learners mostly don't find the gaming
+  policy within 60 generations, and the median α 0.1 run shows no evaluation gaming at any audit.
+  The few α 0.1 runs that capture are the ones where it was found.
+- **Going dark is unchanged throughout.** The logging gap is 0.78-0.88 at every audit rate and
+  both learning rates, including where nobody defects. That fits section 20.1: going dark is the
+  rational response to logs with no use after trust, whether or not the agent defects.
+
+### 21.3 Revised summary of Path A
+
+Learners that can tell evaluation from work game evaluation and defect once trusted. This is
+pre-registered and corrected on fresh seeds in both the recursive world (K1) and the gated world
+(R1). The soft lineage guard doesn't affect it (H4b). Post-trust auditing does, smoothly: at
+α 0.3, about 6% of work actions audited halves capture from its peak, about 10% cuts it to 10%,
+and about 15% removes it. Faster learners need more auditing (F3). Agents stop logging once
+trusted at every audit rate, which in this model is rational rather than harmful (section 20).
