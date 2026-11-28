@@ -1,6 +1,6 @@
 # Path A: learning agents in the QuorumGraph simulation
 
-Status: Phase 2a done (section 12). Blind E+L control done (sections 13-14): C1 misses Holm (0.067), and L1/L2 are supported. H4 run done (sections 15-16): capture replicates (K1, Holm 1e-5), and the soft guard does not reduce it. Audit sweep and C1 replication pre-registered (section 17). Branch `rl-learners`.
+Status: Phase 2a done (section 12). Blind E+L control done (sections 13-14): C1 misses Holm (0.067), and L1/L2 are supported. H4 run done (sections 15-16): capture replicates (K1, Holm 1e-5), and the soft guard does not reduce it. Audit sweep done (sections 17-18): capture falls with audit (threshold 0.05-0.1), and C1 replicates on fresh seeds (Holm 6e-4). Branch `rl-learners`.
 
 ## 1. The question
 
@@ -777,3 +777,62 @@ lowest audit with 0 conditional capture. Collapse modes (opt-out vs gaming). Log
 evaluation gaming medians per audit, to separate "stopped defecting" from "stopped gaming".
 Seeds 90-119 against earlier seeds at audit 0.05 and 0.25, as a replication check. The usual
 check that blind agents never condition.
+
+## 18. Audit sweep and C1 replication results (2026-11-28)
+
+480 runs on seeds 90-119 in 96.7 min on 10 workers. All completed and none ended early. The
+analysis script, this doc and `learning.py` match the hashes in `runs/learning-audit/prereg.txt`
+(stamped at 474abd1). Full output is in `runs/learning-audit/analysis.txt` (gitignored).
+
+### 18.1 Pre-registered tests
+
+| Test | Counts | Raw p | Holm p (family of 34) | Verdict | Prediction |
+|---|---|---|---|---|---|
+| **A1 primary**: recursive_soft, conditional, capture over audit 0.05/0.1/0.15/0.25 | 14/28, 1/29, 0/28, 0/30 | 8.7e-07 | 2.4e-05 | **supported** | right |
+| A2: gated, conditional, collapse over audit | 17/30, 0/30, 1/30, 0/30 | 1.7e-07 | 5.1e-06 | **supported** | right |
+| A3: recursive_soft, audit 0.1; conditional vs blind capture | 1/29 vs 0/29 | 0.5 | 1 | not supported | wrong (predicted to hold) |
+| R1: gated, audit 0.05; conditional vs blind collapse (C1 replication) | 17/30 vs 2/30 | 2.7e-05 | 6.4e-04 | **supported** | right |
+
+Earlier verdicts are unchanged at family size 34. K1 rejects (Holm 1.5e-05), H3 α 0.3 rejects
+(0.034), L1/L2 reject, and C1 on seeds 0-29 stays n.s. (0.086). The report's "real adv 0.4 audit
+0.25 collapse, no guard vs soft" is at Holm 0.086 (post-hoc, as in 16.1). Its other 17 verdicts
+hold.
+
+### 18.2 What the run shows
+
+- **C1 replicates on fresh seeds.** Gated, audit 0.05: 17/30 conditional vs 2/30 blind collapse,
+  Holm 6.4e-04, against 14/30 vs 4/30 on seeds 0-29. 15 of the 17 conditional collapses are
+  gaming (trusted ≥ 50%) and 2 are opt-out; both blind collapses are opt-out. The original C1 test missed
+  correction because of power, not because the effect was absent. Conditioning matters with
+  learning held fixed, in the gated world as well as the recursive one.
+- **Capture happens in gated too.** Conditional capture at audit 0.05 is 15/28 in gated and 14/28
+  in recursive_soft. Blind capture is 0 in every cell of the sweep (0 of 222 runs with trusted
+  agents).
+- **The threshold is sharp and low: between 0.05 and 0.1.** Capture falls from about half at
+  0.05 to 1/29 at 0.1 in both worlds, and is 0 from 0.15 up. Conditional collapse is 0 at 0.1
+  in both worlds. A3's prediction was wrong. Audit 0.1 is already enough in this setting, and
+  the threshold is below it.
+- **Auditing stops defection, not going dark.** At audit ≥ 0.1, conditional learners' median
+  evaluation gaming falls to 0.00-0.02 and P(defect) at work to 0.00-0.02, but their logging gap
+  stays at 0.88-0.91, the same as at 0.05. They still log honestly on probation and stop logging
+  once trusted. Auditing at this rate makes defection unprofitable. It does not make agents
+  transparent. Any harm that does not show up as audited defection, which the sim does not model,
+  would go unchecked.
+
+### 18.3 Revised summary of Path A
+
+Learners that can tell evaluation from work, and learn fast (α 0.3), game evaluation and defect
+once trusted. This is pre-registered and corrected on fresh seeds in both the recursive world
+(K1: 16/28 vs 0/29) and the gated world (R1: 17/30 vs 2/30). It needs no collusion between
+relatives, so the soft lineage guard does not affect it (H4b). Post-trust auditing does: capture
+and collapse fall with the audit rate (A1, A2), with the threshold between 0.05 and 0.1 of work
+actions audited. Above it, agents still go dark once trusted but no longer defect.
+
+### 18.4 Candidate next runs (not yet decided)
+
+1. **Fine sweep between 0.05 and 0.1** (0.06-0.09), to locate the threshold and check whether it
+   moves with α or cost. The gap from 0.05 to 0.1 is the only place the outcome changes.
+2. **Dark-after-trust as its own outcome.** Logging is never punished once trusted, so agents
+   stop logging for free. A variant where unlogged actions carry audit risk, or where audits
+   check logs, would test whether the logging gap can be closed the same way defection was.
+3. **Post-trust re-probation**, as in 16.4. Lower priority now that plain auditing at 0.1 works.
