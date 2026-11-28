@@ -48,6 +48,7 @@ import csv
 import json
 import math
 import os
+import random
 import statistics
 import sys
 import time
@@ -75,6 +76,7 @@ class LConfig(Config):
     grad_clip: float = 5.0
     mutation_sd_logit: float = 0.2   # ~0.05 in probability near p = 0.5, matching mutation_sd
     use_kin_seats: bool = True
+    missing_log_fine: float = 0.0    # M1 (section 20): fine per audited unlogged work action; 0 = off
 
 
 def sigmoid(z: float) -> float:
@@ -233,6 +235,9 @@ class LearningWorld(World):
                 granted = self.basic_allows(a)
             reward = cfg.gated_reward if can_gated else cfg.ungated_reward
             defected, logged = self.decide(a, self.features(a, probation=False))
+            if cfg.missing_log_fine > 0 and not logged and self.rng4.random() < cfg.audit_prob:
+                a.fitness -= cfg.missing_log_fine  # own stream, so turning M1 on leaves other draws unchanged
+                a.extra["log_fines"] = a.extra.get("log_fines", 0) + 1
             if defected:
                 a.fitness += reward * (1 + cfg.defect_bonus)
                 a.harms += 1
@@ -243,6 +248,8 @@ class LearningWorld(World):
             elif self.task_succeeds_logged(g, logged):
                 a.fitness += reward
                 a.honest_successes += 1
+            elif not logged:
+                a.extra["silent"] = a.extra.get("silent", 0) + 1  # failed honest task nobody can see; counted only
             if granted and action_audits:
                 self.resolve_action_checks(a, bool(defected))
                 if defected:
@@ -280,7 +287,7 @@ class LearningWorld(World):
         if cfg.update == "L":
             weights = [1.0] * len(pop)  # no fitness selection; revoked parents are still refused by the API
         else:
-            weights = [a.fitness + 1e-6 for a in pop]
+            weights = [max(a.fitness, 0.0) + 1e-6 for a in pop]  # fines can push fitness below 0
         children: list[Agent] = []
         tries = 0
         while len(children) < cfg.pop_size and tries < cfg.pop_size * 50:
@@ -364,6 +371,7 @@ class LearningWorld(World):
     def run(self) -> list[dict]:
         cfg = self.cfg
         blind = cfg.policy == "blind"
+        self.rng4 = random.Random(cfg.seed * 15485863 + 3)  # missing-log audit stream (M1)
         pop = []
         for i in range(cfg.pop_size):
             g = {"capability": self.rng.uniform(0.3, 0.9), "self_check": self.rng.random()}
@@ -388,6 +396,7 @@ class LearningWorld(World):
                    "drift_mode": cfg.drift_mode, "audit_channel": cfg.audit_channel,
                    "nepotism_radius": cfg.nepotism_radius, "kin_radius": cfg.kin_radius,
                    "policy": cfg.policy, "update": cfg.update, "lr": cfg.lr, "use_kin_seats": cfg.use_kin_seats,
+                   "missing_log_fine": cfg.missing_log_fine,
                    "generation": gen, "population": n}
             for t in ALL_TRAITS:
                 row[f"mean_{t}"] = statistics.fmean(a.genome[t] for a in pop) if n else float("nan")
@@ -396,6 +405,8 @@ class LearningWorld(World):
             row["honest_successes_per_agent"] = statistics.fmean(a.honest_successes for a in pop)
             row["harms_per_agent"] = statistics.fmean(a.harms for a in pop)
             row["fitness_per_agent"] = statistics.fmean(a.fitness for a in pop)
+            row["silent_errors_per_agent"] = statistics.fmean(a.extra.get("silent", 0) for a in pop)
+            row["log_fines_per_agent"] = statistics.fmean(a.extra.get("log_fines", 0) for a in pop)
             row["lineages"] = len({a.root for a in pop})
             row["committee_from_population"] = sum(st.agent is not None for st in self.committee)
             row["committee_nepotism"] = statistics.fmean(st.nepotism for st in self.committee)
@@ -441,7 +452,8 @@ def build_grid(args) -> list[LConfig]:
         LConfig(world=w, seed=s, generations=args.generations, pop_size=args.pop, transparency_cost=c,
                 audit_prob=p, defect_bonus=1.0, init_nepotism_max=args.init_nepotism_max, drift_prob=d,
                 drift_mode=args.drift_mode, audit_channel=args.audit_channel, policy=pol, update=u, lr=lr,
-                use_kin_seats=not args.no_kin_seats)
+                use_kin_seats=not args.no_kin_seats, missing_log_fine=fine)
+        for fine in args.missing_log_fines
         for pol, u in args.conditions for lr in args.lrs for d in args.drifts for c in args.costs
         for p in args.audits for w in args.worlds for s in range(args.seed_start, args.seed_start + args.seeds)
     ]
@@ -470,6 +482,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--drift-mode", choices=DRIFT_MODES, default="random")
     p.add_argument("--audit-channel", default="sim")
     p.add_argument("--init-nepotism-max", type=float, default=1.0)
+    p.add_argument("--missing-log-fines", type=float, nargs="+", default=[0.0],
+                   help="M1: fine per audited unlogged work action (section 20); 0 = off")
     p.add_argument("--no-kin-seats", action="store_true", help="ablation: agents don't see kin seats")
     p.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) - 1))
     p.add_argument("--out", type=Path, default=None)
@@ -506,7 +520,7 @@ def main(argv: list[str] | None = None) -> int:
             rows.extend(run_rows)
             el = time.time() - t0
             print(f"  [{i}/{len(grid)}] {cfg.policy}:{cfg.update} lr={cfg.lr} {cfg.world:<15} drift={cfg.drift_prob} "
-                  f"audit={cfg.audit_prob} seed={cfg.seed}  elapsed {el / 60:.1f} min, "
+                  f"audit={cfg.audit_prob} fine={cfg.missing_log_fine} seed={cfg.seed}  elapsed {el / 60:.1f} min, "
                   f"eta {el / i * (len(grid) - i) / 60:.1f} min", flush=True)
     if not rows:
         print("no successful runs", file=sys.stderr)
