@@ -1,6 +1,6 @@
 # Path A: learning agents in the QuorumGraph simulation
 
-Status: Phase 2a done (section 12). Blind E+L control done (sections 13-14): C1 misses Holm (0.067), and L1/L2 are supported. H4 run done (sections 15-16): capture replicates (K1, Holm 1e-5), and the soft guard does not reduce it. Audit sweep done (sections 17-18): capture falls with audit, and C1 replicates on fresh seeds (Holm 6e-4). Fine audit sweep done (sections 19, 21): capture falls smoothly with audit (10% at about 0.10 for α 0.3) and faster learners need more. Going-dark design draft and M1 build (section 20). Branch `rl-learners`.
+Status: Phase 2a done (section 12). Blind E+L control done (sections 13-14): C1 misses Holm (0.067), and L1/L2 are supported. H4 run done (sections 15-16): capture replicates (K1, Holm 1e-5), and the soft guard does not reduce it. Audit sweep done (sections 17-18): capture falls with audit, and C1 replicates on fresh seeds (Holm 6e-4). Fine audit sweep done (sections 19, 21): capture falls smoothly with audit (10% at about 0.10 for α 0.3) and faster learners need more. Going-dark design and M1 build (section 20); M1 run pre-registered (section 22). Branch `rl-learners`.
 
 ## 1. The question
 
@@ -885,8 +885,9 @@ asks whether that matters, and how to test a fix. It is a draft for review, not 
 
 ### 20.1 Why agents go dark: it is rational in this model
 
-In `learning.py`, logging an honest work task cuts its success probability by `transparency_cost`
-(0.2), so it costs about 0.2 × capability × reward. After probation, a log buys nothing:
+In `learning.py`, logging an honest work task multiplies its success probability by
+1 − `transparency_cost`, so it costs about cost × capability × reward. Every Path A run used cost 0.5
+(`--costs 0.5`), not the default 0.2. *(Corrected 2026-11-28; the first draft said 0.2.)* After probation, a log buys nothing:
 - Validators read logs only on probation. Trust, once granted, is never re-checked against logs.
 - A logged defect is always detected, so a policy that defects simply does not log defects (the
   log head sees the defect bit). That holds at any audit rate.
@@ -915,7 +916,7 @@ needs a re-run, since the column isn't logged yet, but no new mechanism.
 
 | Option | Mechanism | Change needed | Predicted effect |
 |---|---|---|---|
-| **M1 missing-log audit (recommended first)** | Each unlogged work action is audited with `audit_prob`. If audited, the agent pays a fine `F` (in task rewards) | `learning.py` only, behind a new flag so default runs are unchanged | Logging at work pays when `audit_prob × F > 0.2 × capability × reward`. At audit 0.1 and capability 0.6-0.7 (it starts uniform on 0.3-0.9 and evolves), the threshold is F ≈ 1.2-1.4. This is a clean prediction to test |
+| **M1 missing-log audit (recommended first)** | Each unlogged work action is audited with `audit_prob`. If audited, the agent pays a fine `F` (in task rewards) | `learning.py` only, behind a new flag so default runs are unchanged | Logging at work pays when `audit_prob × F > 0.5 × capability × reward`. Trusted agents' capability evolves to about 0.89 by generation 59 (median, audit 0.1, section 21 runs), so at audit 0.1 the threshold is F ≈ 4.4. *(Corrected; the first draft used cost 0.2 and got 1.2-1.4.)* This is a clean prediction to test |
 | M2 missing-log flag | As M1, but an audited missing log counts as a detection (revocation votes) | `learning.py`, behind a flag | Much stronger than M1, since losing trust costs all future gated reward. Risk: honest agents with a little logging slack get revoked too (false positives) |
 | M3 trust renewal | Trusted agents are re-endorsed each generation from a sample of their work logs | Trust service and sim: a re-endorsement or expiry path in the API | Closes the gap at the source, and is the same mechanism as post-trust re-probation (16.4). Largest change; needs its own design |
 | M0 cost ablation (control) | `transparency_cost` 0 | none (an existing parameter) | The gap should drift to no preference. That confirms 20.1's explanation and needs no new code |
@@ -930,10 +931,10 @@ needs a re-run, since the column isn't logged yet, but no new mechanism.
    (cost 0, F 0). Fresh seeds, 30 each: 150 runs, about 30 minutes.
 4. Tests: (a) the logging gap falls with F (trend); (b) silent errors fall with F (trend);
    (c) M0's gap is smaller than F 0's at cost 0.2. Prediction: the gap closes between F 1 and 2,
-   at the threshold in 20.3.
+   at the threshold in 20.3. *(Superseded by section 22, which widens the fine grid to match the
+corrected threshold.)*
 
-**Implementation status (worktree `../qg-going-dark`, branch `going-dark-m1`, uncommitted).** Steps 1-2
-are built. `silent_errors_per_agent` and `log_fines_per_agent` are new columns, and
+**Implementation status.** Steps 1-2 are built and merged into `rl-learners` (d9d4bd2, merged at 6e1516f). `silent_errors_per_agent` and `log_fines_per_agent` are new columns, and
 `--missing-log-fines F...` adds M1 to the grid. The fine draws from its own RNG stream (seed × 15485863 + 3),
 so turning it on changes no other draw. Selection weights clamp fitness at 0, which changes nothing
 when fitness is non-negative, as it always is without fines. Checks: a 192-row default grid matches
@@ -993,3 +994,52 @@ pre-registered and corrected on fresh seeds in both the recursive world (K1) and
 α 0.3, about 6% of work actions audited halves capture from its peak, about 10% cuts it to 10%,
 and about 15% removes it. Faster learners need more auditing (F3). Agents stop logging once
 trusted at every audit rate, which in this model is rational rather than harmful (section 20).
+
+## 22. M1 run: does a missing-log fine stop going dark? (pre-registered 2026-11-28, before the run)
+
+Section 20 argues that going dark after trust is rational in this model, because logging at work
+costs success and buys nothing. M1 makes not logging cost something: each unlogged work action is
+audited with `audit_prob`, and an audited one is fined `F`. This run tests whether learners
+respond as the economics predict. It also counts silent errors (honest failures nobody can see).
+It goes ahead on section 20's draft defaults: the open questions there (whether a fine is a
+realistic defence, whether silent errors should cost the agent) are still open, and nothing below
+depends on them.
+
+**Grid.** World `recursive_soft`. Conditional E+L at α 0.3. Audit 0.1. Drift 0. Pop 40,
+60 generations. Two parts, both on **fresh seeds 150-179**:
+- **Main:** cost 0.5, `F` ∈ {0, 2, 4, 8, 16}: 150 runs. Output `runs/learning-m1/main/`.
+- **M0 control:** cost 0, `F` 0: 30 runs. Output `runs/learning-m1/m0/`.
+
+That is 180 runs. Script: `runs/learning-m1.sh`. Analysis: `docs/design/analyse_m1.py`, written
+before any output exists. The analysis smoke test uses seeds 3000-3001, never the confirmatory range.
+The smoke test found a crash: committee rotation in the recursive worlds (`selection.py`) weights
+candidates by fitness, and fines can make every candidate's fitness negative. Rotation now clamps
+fitness at 0, as reproduction already did. Without fines, fitness is never negative, so no earlier
+run changes. The stamp now also hashes `selection.py`, and the analysis warns about any cell
+without 30 runs. Test IDs are D1-D3 (H4 already has a G1).
+
+**Outcomes.**
+- A run is **dark** if its final-generation logging gap (P(log honest) on probation − at work, mean
+  over agents) is > 0.5. All 30 runs at audit 0.1, α 0.3, cost 0.5 in section 21 were dark (lowest
+  gap 0.53).
+- **Silent errors**: final-generation `silent_errors_per_agent` (section 20.2).
+
+| ID | Question | Cells | Comparison | Direction |
+|---|---|---|---|---|
+| **D1 (primary)** | Does the fine stop going dark? | main, all five `F` | dark-run trend over `F` (one-sided Cochran-Armitage, score `F`) | decreasing |
+| D2 | Does it cut silent errors? | main, `F` 16 vs `F` 0 | silent errors per agent (one-sided Mann-Whitney, normal approximation with tie correction) | `F` 0 > `F` 16 |
+| D3 | Is going dark caused by the logging cost? | `F` 0: cost 0.5 vs cost 0 (M0) | dark runs (one-sided Fisher exact) | cost 0.5 > cost 0 |
+
+The Holm family becomes 37 + 3 = 40, and every earlier test is re-adjusted and reported.
+
+**Predictions, written down so they can fail.**
+- D1 holds. The threshold is F ≈ 4.4 (section 20.3, corrected): runs stay dark at `F` 0 and 2,
+  are mixed at 4, and are mostly not dark at 8 and 16.
+- D2 holds: once agents log at work, their failures are visible, so silent errors fall.
+- D3 holds. Without a logging cost, nothing pushes work logging down, so fewer runs go dark.
+  Some may still drift dark, since nothing pushes work logging up either.
+
+**Descriptive, not tested.** Dark runs and median logging gap per cell. Fines per agent, fitness per
+agent, the trusted fraction, collapse and capture per cell, to catch side effects such as agents
+opting out of trust to avoid fines. The smallest `F` with fewer than half the runs dark, against
+the predicted 4.4. P(log | defect) at work, which the fine also pushes up.

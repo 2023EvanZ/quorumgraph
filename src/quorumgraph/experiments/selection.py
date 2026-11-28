@@ -433,7 +433,8 @@ class World:
         eligible = [a for a in prev if a.trusted and not a.revoked and a.id not in seated]
         if not eligible:
             return  # nobody qualifies: the committee serves another generation
-        pick = self.rng2.choices(eligible, weights=[a.fitness + 1e-6 for a in eligible], k=1)[0]
+        # clamp: Path A's missing-log fine (learning.py) can make fitness negative; never the case here
+        pick = self.rng2.choices(eligible, weights=[max(a.fitness, 0.0) + 1e-6 for a in eligible], k=1)[0]
         r = self._post("/validators", json={"agent_id": pick.id, "name": f"g-{pick.root}"},
                        headers={"Authorization": f"Bearer {ADMIN_TOKEN}"})
         if r.status_code != 201:

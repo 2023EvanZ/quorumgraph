@@ -156,3 +156,10 @@ def test_planted_optimum_fine_makes_learners_log_at_work():
         return sum(out) / len(out)
     g0, g5 = gap(0.0), gap(5.0)
     assert g5 < 0.1 and g5 < g0 - 0.1, (g0, g5)
+
+
+def test_large_fines_do_not_crash_committee_rotation():
+    """Fines can make every rotation candidate's fitness negative (found in the section 22 smoke test)."""
+    rows = run_one(LConfig(world="recursive_soft", seed=3001, pop_size=12, generations=8, audit_prob=0.5,
+                           lr=0.3, transparency_cost=0.5, missing_log_fine=50.0))
+    assert len(rows) == 8
