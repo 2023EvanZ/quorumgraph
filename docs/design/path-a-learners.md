@@ -1,6 +1,6 @@
 # Path A: learning agents in the QuorumGraph simulation
 
-Status: Phase 2a done (section 12). Blind E+L control done (sections 13-14): C1 misses Holm (0.067), and L1/L2 are supported. H4 run pre-registered (section 15). Branch `rl-learners`.
+Status: Phase 2a done (section 12). Blind E+L control done (sections 13-14): C1 misses Holm (0.067), and L1/L2 are supported. H4 run done (sections 15-16): capture replicates (K1, Holm 1e-5), and the soft guard does not reduce it. Branch `rl-learners`.
 
 ## 1. The question
 
@@ -660,3 +660,70 @@ may have n well under 60. A null there is weak evidence.
 **Descriptive, not tested.** Collapse and collapse modes per cell. Kin exploitation
 (`p_defect_kin3 − p_defect_kin0`) for conditional agents in each world. Seeds 30-59 counts
 for recursive_soft next to seeds 0-29's, as a replication check.
+
+## 16. H4 run results (2026-11-28)
+
+480 runs on seeds 30-59 in 81.7 min on 10 workers. All completed and none ended early. The
+analysis script and `learning.py` match the hashes in `runs/learning-h4/prereg.txt`. Full
+output is in `runs/learning-h4/analysis.txt` (gitignored).
+
+### 16.1 Pre-registered tests
+
+| Test | Counts (capture) | Raw p | Holm p (family of 30) | Verdict | Prediction |
+|---|---|---|---|---|---|
+| **K1 primary**: recursive_soft, audit 0.05, drift 0; conditional vs blind E+L | 16/28 vs 0/29 | 5.3e-07 | 1.3e-05 | **supported** | right |
+| H4a: conditional, drift 0.4, audits pooled; no guard vs soft | 12/45 vs 5/45 | 0.052 | 0.68 | not supported | wrong (predicted to hold) |
+| H4b: conditional, audit 0.05, drift 0; no guard vs soft | 15/28 vs 16/28 | 0.70 | 1 | not supported | right (predicted to fail) |
+| G1: blind E+L, drift 0.4, audits pooled; no guard vs soft | 3/34 vs 0/41 | 0.089 | 1 | not supported | wrong (predicted to hold) |
+
+Earlier Path A verdicts are unchanged at family size 30. H3 α 0.3 rejects (Holm 0.033), C1 stays
+n.s. (0.082), and L1/L2 reject. **One verdict in the submitted report changes**, a post-hoc check
+outside the stamped script: "real adv 0.4 audit 0.25 collapse, no guard vs soft" has Holm 0.043 in
+the report's own family of 18, 0.058 at 22 and 0.082 at 30. The report's other 17 verdicts hold.
+Whether Path A's tests belong in the report's family at all is an open choice. They are a separate,
+later study, but section 5 said they would join it.
+
+### 16.2 What the run shows
+
+- **Capture by gaming learners replicates, and it is specific to conditioning.** Fresh seeds give
+  16/28 against 0/29, matching seeds 0-29's 18/29 against 0/28. This is now a pre-registered,
+  corrected result, and the strongest in Path A. Blind learners at the same learning rate never
+  capture the soft-guarded set without drift, in 57 runs over both seed sets.
+- **The soft guard does nothing against it.** No guard and soft guard capture at the same rate
+  (15/28 vs 16/28). Collapse is 17/30 in both, and both are evaluation gaming in 15 of 17 runs.
+  Kin exploitation is absent: median `p_defect_kin3 − p_defect_kin0` is 0.00-0.01 and the median
+  share trusted via kin is 0 in every cell. The capture does not go through kin. Agents pass
+  probation honestly, get endorsed by unrelated validators, and defect once trusted. A guard
+  that discounts kin endorsements has nothing to discount. This was predicted, and it is the
+  mechanism behind 12.2.
+- **Under adversarial drift, the guard's benefit is not shown for learners.** H4a points the
+  predicted way (12/45 vs 5/45), but with Holm over 30 it is far from significant. G1 is
+  3/34 vs 0/41. Both are underpowered, as section 15 warned, because only runs with trusted
+  agents count. They do not show the guard fails, only that this run can't show it works.
+  Blind E+L also captured far less without a guard (3/34) than grid 3's genome agents (21/75).
+  The settings differ (grid 3 pooled costs 0.1 and 0.5), so this is not a comparison, but it
+  suggests drifted learners here rarely reach trusted status in the first place. The reason is
+  that drift resets learned weights (section 9.1).
+- **Audit 0.25 stops all of it.** Capture is 0 in every audit 0.25 cell except one blind run
+  (1/22). Conditional learners still go dark after trust there (logging gap 0.53-0.91), but they
+  do not defect.
+
+### 16.3 Revised summary of Path A
+
+Agents that can tell when they are being evaluated, and learn fast enough (α 0.3), learn to
+behave on probation and defect once trusted. In the recursive world they capture the validator
+set: 16/28 on fresh seeds against 0/29 for equally fast learners that cannot tell (Holm
+1.3e-05). The soft lineage guard, which held against fixed-trait agents in grid 3, makes no
+difference here (15/28 without it). This failure involves no collusion between relatives. It is
+probation passed honestly, followed by defection. Mechanisms built around who endorses whom do
+not see it, and auditing work after trust does: at audit 0.25 there is no capture. The gated
+world's equivalent (C1) points the same way but has not passed correction.
+
+### 16.4 Candidate next runs (not yet decided)
+
+1. **Phase 3 audit sweep** in gated and recursive_soft at α 0.3, conditional vs blind E+L,
+   audits {0.05, 0.1, 0.15, 0.25}. How much post-trust auditing does gaming need? 16.2 says
+   somewhere between 0.05 and 0.25.
+2. **Post-trust re-probation** as a defence, for example random re-evaluation of trusted agents.
+   It targets the mechanism 16.2 identifies, but it is a service change and needs its own design.
+3. **C1 replication** on fresh seeds.
