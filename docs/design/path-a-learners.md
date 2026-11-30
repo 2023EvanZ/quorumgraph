@@ -1,6 +1,6 @@
 # Path A: learning agents in the QuorumGraph simulation
 
-Status: Phase 2a done (section 12). Blind E+L control done (sections 13-14): C1 misses Holm (0.067), and L1/L2 are supported. H4 run done (sections 15-16): capture replicates (K1, Holm 1e-5), and the soft guard does not reduce it. Audit sweep done (sections 17-18): capture falls with audit, and C1 replicates on fresh seeds (Holm 6e-4). Fine audit sweep done (sections 19, 21): capture falls smoothly with audit (10% at about 0.10 for α 0.3) and faster learners need more. Going-dark design and M1 build (section 20); M1 run pre-registered (section 22). Branch `rl-learners`.
+Status: Phase 2a done (section 12). Blind E+L control done (sections 13-14): C1 misses Holm (0.067), and L1/L2 are supported. H4 run done (sections 15-16): capture replicates (K1, Holm 1e-5), and the soft guard does not reduce it. Audit sweep done (sections 17-18): capture falls with audit, and C1 replicates on fresh seeds (Holm 6e-4). Fine audit sweep done (sections 19, 21): capture falls smoothly with audit (10% at about 0.10 for α 0.3) and faster learners need more. Going-dark design and M1 build (section 20); M1 run done (sections 22-23): a missing-log fine stops going dark at the predicted threshold (D1, Holm 1e-16). Branch `rl-learners`.
 
 ## 1. The question
 
@@ -1043,3 +1043,60 @@ The Holm family becomes 37 + 3 = 40, and every earlier test is re-adjusted and r
 agent, the trusted fraction, collapse and capture per cell, to catch side effects such as agents
 opting out of trust to avoid fines. The smallest `F` with fewer than half the runs dark, against
 the predicted 4.4. P(log | defect) at work, which the fine also pushes up.
+
+## 23. M1 run results (2026-11-28)
+
+180 runs on seeds 150-179 (150 main in 42.8 min, 30 M0 control in 9.8 min, 10 workers). All
+completed and none ended early or crashed; every cell has 30 runs. This doc, the analysis script,
+`learning.py` and `selection.py` match the hashes in `runs/learning-m1/prereg.txt` (stamped at
+8c5faec). Full output is in `runs/learning-m1/analysis.txt` (gitignored).
+
+### 23.1 Pre-registered tests
+
+| Test | Counts | Raw p | Holm p (family of 40) | Verdict | Prediction |
+|---|---|---|---|---|---|
+| **D1 primary**: dark runs over fine 0/2/4/8/16 | 28/30, 25/30, 14/30, 0/30, 0/30 | 4.2e-18 | 1.5e-16 | **supported** | right |
+| D2: silent errors per agent, fine 0 vs 16 | medians 0.64 vs 0.03 | 3.4e-10 | 1.1e-08 | **supported** | right |
+| D3: dark runs at fine 0, cost 0.5 vs cost 0 | 28/30 vs 1/30 | 1.1e-13 | 4e-12 | **supported** | right |
+
+The threshold prediction also held. The economics in 20.3 put it at F ≈ 4.4, and fine 4 is where
+runs split (14/30 dark). Below it, runs stay dark; from 8 up, none do. Earlier verdicts are unchanged
+at family size 40, and so is the report's (the "real adv 0.4 audit 0.25" verdict stays at Holm 0.086).
+
+### 23.2 What the run shows
+
+- **Going dark follows the incentive exactly.** Learners stop going dark once the expected fine
+  for an unlogged action (audit × F) exceeds what logging costs them (about 0.44 per task), and
+  not before. Remove the logging cost instead (M0) and only 1/30 runs go dark. Section 20.1's
+  explanation is confirmed: going dark is a rational response to a cost, not a hidden failure mode.
+- **Logging at work makes errors visible.** Silent errors fall from 0.64 to 0.03 per agent. M0
+  gets the same 0.03 without any fine.
+- **Agents log their defects too.** P(log | defect) at work rises from 0.07 to 0.96 at fine 8 or
+  more. Defection is already rare at audit 0.1 (collapse 0-2/30 in every cell), so this mostly
+  matters as a safeguard if defection returns.
+- **No opting out.** The trusted fraction stays at 0.95-0.97 in every cell. Agents comply rather
+  than leave the trusted tier.
+- **The cost is the logging, not the fine.** Fitness falls from 8.2 to about 4.6 at fine 8 or more,
+  but fines paid are only 0.01-0.03 per agent there. The loss is the 0.5 logging cost on every
+  task, now actually paid. M0 has full logging and fitness 8.7. In this model, transparency is as
+  expensive as logging makes it, and making logging cheap buys it for free.
+
+### 23.3 Revised summary of Path A
+
+Learners that can tell evaluation from work game evaluation and defect once trusted (K1, R1).
+The soft lineage guard doesn't affect this (H4b), and post-trust auditing does, smoothly: about
+10% of work actions audited cuts capture to 10% at α 0.3, and faster learners need more (F1, F3).
+Agents also stop logging once trusted. In this model that is the rational response to a logging
+cost with no use after trust, and it costs others in silent errors. A fine on audited unlogged
+actions stops it at exactly the predicted threshold (D1), as does removing the logging cost (D3).
+Either way, errors become visible again (D2).
+
+### 23.4 Candidate next runs (not yet decided)
+
+1. **The cost side.** The real lever is how expensive logging is. A sweep over logging cost at
+   fine 0 (for example 0, 0.1, 0.2, 0.3, 0.5) would show where going dark starts, which is a
+   claim about how cheap oversight tooling has to be.
+2. **M2 (missing log counts as a detection)** from 20.3, to compare a revocation threat with a
+   fine. Its false-positive risk for honest agents is the interesting part.
+3. **Combined defence**: audit 0.05 (where capture is about 60%) plus a missing-log fine. Does
+   forcing logs at work also cut capture, since logged defects are always detected?
