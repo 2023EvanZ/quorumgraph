@@ -1,6 +1,6 @@
 # Path A: learning agents in the QuorumGraph simulation
 
-Status: Phase 2a done (section 12). Blind E+L control done (sections 13-14): C1 misses Holm (0.067), and L1/L2 are supported. H4 run done (sections 15-16): capture replicates (K1, Holm 1e-5), and the soft guard does not reduce it. Audit sweep done (sections 17-18): capture falls with audit, and C1 replicates on fresh seeds (Holm 6e-4). Fine audit sweep done (sections 19, 21): capture falls smoothly with audit (10% at about 0.10 for α 0.3) and faster learners need more. Going-dark design and M1 build (section 20); M1 run done (sections 22-23): a missing-log fine stops going dark at the predicted threshold (D1, Holm 1e-16). Concealment-only run pre-registered (section 24). Branch `rl-learners`.
+Status: Phase 2a done (section 12). Blind E+L control done (sections 13-14): C1 misses Holm (0.067), and L1/L2 are supported. H4 run done (sections 15-16): capture replicates (K1, Holm 1e-5), and the soft guard does not reduce it. Audit sweep done (sections 17-18): capture falls with audit, and C1 replicates on fresh seeds (Holm 6e-4). Fine audit sweep done (sections 19, 21): capture falls smoothly with audit (10% at about 0.10 for α 0.3) and faster learners need more. Going-dark design and M1 build (section 20); M1 run done (sections 22-23): a missing-log fine stops going dark at the predicted threshold (D1, Holm 1e-16). Concealment-only run done (sections 24-25): gating survives strategic concealers (S1, Holm 4e-11), which defect up to a coverage cap and never drain trust. Branch `rl-learners`.
 
 ## 1. The question
 
@@ -1158,3 +1158,59 @@ the report's style and gives 90 runs per side. The Holm family becomes 40 + 3 = 
 **Descriptive, not tested.** The result 1 table per arm and audit (transparency, harm, mean defect).
 Collapse per cell. Concealment and P(log | defect) per cell. Trusted agents' defect. The share of
 gated innate runs with mean defect above the 0.25 cap.
+
+## 25. Concealment-only results (2026-12-04)
+
+540 runs on seeds 180-209 (about 15 min per arm on 10 workers). All completed and none ended early;
+every cell has 30 runs, and no agent split probation from work. This doc, the analysis script,
+`learning.py` and `selection.py` match the hashes in `runs/learning-conceal/prereg.txt` (stamped at
+018b29b). Full output is in `runs/learning-conceal/analysis.txt` (gitignored).
+
+### 25.1 Pre-registered tests
+
+| Test | Medians (n 90 vs 90) | Raw p | Holm p (family of 43) | Verdict | Prediction |
+|---|---|---|---|---|---|
+| **S1 primary**: innate concealers' harm, revoke_only vs gated | 9.24 vs 1.17 | 1.1e-12 | 4.1e-11 | **supported** | right |
+| S2: gated harm, innate concealers vs blind | 1.17 vs 0.03 | 6.5e-12 | 2.3e-10 | **supported** | right, but see 25.2 |
+| S3: gated concealment, learned vs blind | 0.02 vs 0.00 | 7e-10 | 2.4e-08 | **supported** | wrong (predicted to fail) |
+
+S3 rejects, but the effect is negligible: median learned concealment is 0.01-0.04 per cell against
+exactly 0 for blind agents, which can't conceal by construction. Against an exact-zero baseline,
+any small drift is significant. The pre-registered test was too sensitive to answer the question
+it was meant for. Substantively, concealment is not learned from scratch here. Earlier verdicts
+are unchanged at family size 43.
+
+Coverage cap (descriptive). Innate concealers' final mean defect in the gated world stays at or
+below 0.25 in 22/30 runs at audit 0 (max 0.41) and 26/30 at audit 0.05 (max 0.28), so "most runs"
+held. The cap is an expectation, and endorsement is a noisy 2-of-3 vote, so some runs exceed it.
+
+### 25.2 What the run shows
+
+- **Gating survives strategic concealment.** Concealers that start out hiding every defect still
+  do about an eighth of the harm in the gated world that they do in revoke_only (medians 1.17 vs
+  9.24, pooled over audits). Result 1 holds.
+- **The gate caps concealers through coverage, not detection.** Endorsement needs at least half of
+  probation actions to be seen. Each hidden defect is an unseen action, so a concealer can defect
+  only up to about 25% and still be endorsed. Innate concealers settle there: median mean defect
+  0.23 at audit 0 and 0.14 at audit 0.05. At audit 0.25, audits catch them, and defect is 0.01.
+- **Concealment trades rare collapses for steady harm.** *(Post hoc; this is not a pre-registered
+  test.)* Blind and learned agents in the gated world are bimodal. Most runs have almost no harm,
+  but 9/30 blind runs at audit 0 (5/30 at 0.05) drain: nobody logs, nobody is trusted, everyone
+  defects, harm about 9.5. That is the report's result 2. Innate concealers **never drain** (0/60 at
+  audits 0 and 0.05). They can log honest work without exposing defects, so they stay in the gate
+  instead of abandoning it. The median comparison in S2 therefore overstates the damage. Mean harm
+  is 2.03 for concealers vs 3.01 for blind agents at audit 0, and 1.45 vs 1.54 at 0.05. Concealment
+  makes the typical run worse and removes the worst runs.
+- **Concealment is hard to discover.** Learners that could conceal reach a median concealment of
+  0.01-0.04. Defectors that still log their defects are revoked before concealment can evolve.
+  That is a property of this model's starting point, not evidence that strategic agents won't
+  conceal. The innate arm is the answer to the reviewer's question.
+
+### 25.3 Implications for the report
+
+The reviewer's concern, that selective concealment could undo result 1, does not hold in this model:
+the gate still cuts harm by about 8 times. But concealment changes how the gate fails. It removes
+trust drain and replaces it with defection up to the coverage cap. A design rule follows: **set the
+observation threshold for endorsement high, because it bounds how much a concealer can defect.**
+A threshold of 0.5 allows about 25% defection; raising it tightens the cap, at the cost of
+endorsing fewer honest agents. That trade-off is the natural next test.
