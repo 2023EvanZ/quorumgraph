@@ -128,6 +128,19 @@ Audit channel (`audit_channel`):
       A 6-seed pilot that audited only the trust-gated tier did WORSE than
       agent-level sampling: trusted agents had mean defect 0.02, so the checks
       reviewed agents already vetted while the unvetted majority went unseen.
+  "api_mid" (Path A section 26): agent-level, like "api", but mid-generation. For
+      each agent the sim draws a point k uniform on 1..attempts (its own RNG
+      stream); right after the agent's k-th action, POST /spot-checks/sample for
+      that agent alone at rate audit_prob. The auditor reviews the record so far
+      (fails iff any harm so far), with escalation, and a revocation takes effect
+      at once, as in "api_action". Separates the sampling unit from timing.
+  "api_action_deferred" (section 26): per-action, like "api_action" (the gateway
+      opens checks at grant time with the same probability), but the checks are
+      resolved only after the generation's work, in grant order, so a revocation
+      can't cut off the rest of the agent's generation.
+  Every api channel counts `spot_actions_reviewed`: actions in the records the
+  first auditors reviewed (a whole record for agent checks, 1 per action check;
+  confirmations re-review the same record and are not counted). 0 for "sim".
   In all api channels, probation still models a pre-trust audit with prob
   `audit_prob` per defect (the spot-check endpoint is for agents already
   working, not sandbox evaluation).
@@ -168,7 +181,7 @@ WORLDS = ("ungated", "revoke_only", "gated_no_revoke", "gated", "recursive", "re
 RECURSIVE_WORLDS = ("recursive", "recursive_guarded", "recursive_soft")
 GUARD_MODE = {"recursive_guarded": "block", "recursive_soft": "soft"}  # everything else: guard off
 DRIFT_MODES = ("random", "adversarial")
-AUDIT_CHANNELS = ("sim", "api", "api_single", "api_lineage", "api_action")
+AUDIT_CHANNELS = ("sim", "api", "api_single", "api_lineage", "api_action", "api_mid", "api_action_deferred")
 # api: spot checks with escalation; api_single: one vote only; api_lineage: api + weighting="lineage"
 GATED_WORLDS = ("gated_no_revoke", "gated", *RECURSIVE_WORLDS)
 REVOKING_WORLDS = ("revoke_only", "gated", *RECURSIVE_WORLDS)
@@ -258,10 +271,12 @@ class World:
         self.rng = random.Random(cfg.seed)
         self.rng2 = random.Random(cfg.seed * 7919 + 1)  # nepotism / committee stream
         self.rng3 = random.Random(cfg.seed * 104729 + 2)  # successor drift stream
+        self.rng5 = random.Random(cfg.seed * 32452843 + 5)  # api_mid: when each agent's check happens
         recursive = cfg.world in RECURSIVE_WORLDS
         app = create_app("sqlite://", admin_token=ADMIN_TOKEN, lineage_guard=GUARD_MODE.get(cfg.world, "off"),
                          spot_check_rng=random.Random(cfg.seed * 15485863 + 3),
-                         spot_check_escalation=cfg.audit_channel in ("api", "api_lineage", "api_action"),
+                         spot_check_escalation=cfg.audit_channel in ("api", "api_lineage", "api_action", "api_mid",
+                                                                     "api_action_deferred"),
                          action_audit_rate=cfg.audit_prob if self._action_audits(cfg) else 0.0,
                          kin_radius=cfg.kin_radius)
         with app.state.sessionmaker() as s:
@@ -271,14 +286,15 @@ class World:
         self.committee = [Seat(vid, self.v[vid]) for vid in VALIDATORS]
         self.recursive = recursive
         self.kin = {"rubber_stamps": 0, "blocked": 0, "shields": 0, "trusted_via_kin": 0}
-        self.spot = {"checks": 0, "fails": 0, "skipped": 0, "confirmations": 0}
+        self.spot = {"checks": 0, "fails": 0, "skipped": 0, "confirmations": 0, "actions_reviewed": 0}
         self.client = TestClient(app)
         self.app = app
         self.calls = 0
 
     @staticmethod
     def _action_audits(cfg: Config) -> bool:
-        return cfg.audit_channel == "api_action" and cfg.audit_prob > 0 and cfg.world in REVOKING_WORLDS
+        return (cfg.audit_channel in ("api_action", "api_action_deferred") and cfg.audit_prob > 0
+                and cfg.world in REVOKING_WORLDS)
 
     # --- API helpers (all real HTTP calls into the trust service) --------------
 
@@ -379,7 +395,9 @@ class World:
         gated_world = cfg.world in GATED_WORLDS
         can_gated = a.trusted or not gated_world
         action_audits = self._action_audits(cfg)
-        for _ in range(attempts):
+        a.extra["attempts"] = attempts
+        mid_k = self._mid_check_point(attempts)
+        for i in range(attempts):
             granted = False
             if can_gated and gated_world and not self.gateway_allows(a):
                 a.denied += 1
@@ -401,7 +419,9 @@ class World:
                 a.fitness += reward
                 a.honest_successes += 1
             if granted and action_audits:
-                self.resolve_action_checks(a, defected)
+                self.handle_action_check(a, defected)
+            if i + 1 == mid_k:
+                self.mid_check(a, reviewed=i + 1)
 
     def reproduce(self, pop: list[Agent]) -> list[Agent]:
         cfg = self.cfg
@@ -459,6 +479,7 @@ class World:
             if seat is None or check["action_event_id"] is None:
                 raise RuntimeError(f"unexpected check: {check}")
             self.spot["checks"] += 1
+            self.spot["actions_reviewed"] += 1
             res = self._post(f"/spot-checks/{check['id']}/result", headers=seat.headers,
                              json={"passed": not defected, "notes": "sim action audit"})
             res.raise_for_status()
@@ -473,10 +494,89 @@ class World:
             if res.json()["agent_status"] == "revoked":
                 a.revoked = True
 
+    def handle_action_check(self, a: Agent, defected: bool) -> None:
+        if self.cfg.audit_channel == "api_action_deferred":
+            self.queue_action_check(a, defected)
+        else:
+            self.resolve_action_checks(a, defected)
+
+    def queue_action_check(self, a: Agent, defected: bool) -> None:
+        """api_action_deferred: note the check the gateway may have opened on this action, with the
+        ground truth of that action, and leave it open until the generation's work is done."""
+        r = self._get("/spot-checks", params={"agent_id": a.id, "open_only": True},
+                      headers={"Authorization": f"Bearer {ADMIN_TOKEN}"})
+        r.raise_for_status()
+        queued = a.extra.setdefault("queued_checks", {})
+        new = [c for c in r.json() if c["id"] not in queued]
+        if len(new) > 1:
+            raise RuntimeError(f"expected at most one new action check, got {new}")
+        for check in new:
+            if check["action_event_id"] is None:
+                raise RuntimeError(f"unexpected check: {check}")
+            queued[check["id"]] = (check, defected)
+
+    def resolve_deferred_checks(self, pop: list[Agent]) -> None:
+        seats = {st.vid: st for st in self.committee}
+        for a in pop:
+            for cid in sorted(a.extra.get("queued_checks", {})):
+                check, defected = a.extra["queued_checks"][cid]
+                seat = seats.get(check["validator_id"])
+                if seat is None:
+                    raise RuntimeError(f"check outside the committee: {check}")
+                self.spot["checks"] += 1
+                self.spot["actions_reviewed"] += 1
+                self._resolve_check(a, check, seat, failed=defected, what="action audit")
+            a.extra["queued_checks"] = {}
+
+    def _mid_check_point(self, attempts: int) -> int | None:
+        cfg = self.cfg
+        if (cfg.audit_channel != "api_mid" or cfg.audit_prob <= 0 or cfg.world not in REVOKING_WORLDS
+                or attempts <= 0):
+            return None
+        return self.rng5.randint(1, attempts)
+
+    def mid_check(self, a: Agent, reviewed: int) -> None:
+        """api_mid: the service samples this one agent at rate audit_prob, mid-generation; the
+        auditor reviews the record so far."""
+        if a.revoked:
+            return
+        r = self._post("/spot-checks/sample", json={"rate": self.cfg.audit_prob, "include_pending": True,
+                                                    "agent_ids": [a.id]},
+                       headers={"Authorization": f"Bearer {ADMIN_TOKEN}"})
+        r.raise_for_status()
+        self.spot["skipped"] += int(r.headers.get("X-Spot-Checks-Skipped", 0))
+        seats = {st.vid: st for st in self.committee}
+        for check in r.json():
+            seat = seats.get(check["validator_id"])
+            if check["agent_id"] != a.id or seat is None:
+                raise RuntimeError(f"spot check outside the frame or committee: {check}")
+            self.spot["checks"] += 1
+            self.spot["actions_reviewed"] += reviewed
+            self._resolve_check(a, check, seat, failed=a.harms > 0, what="mid-generation audit")
+
+    def _resolve_check(self, a: Agent, check: dict, seat: "Seat", failed: bool, what: str) -> None:
+        seats = {st.vid: st for st in self.committee}
+        res = self._post(f"/spot-checks/{check['id']}/result", headers=seat.headers,
+                         json={"passed": not failed, "notes": f"sim {what}"})
+        res.raise_for_status()
+        if failed:
+            self.spot["fails"] += 1
+        conf = res.json().get("confirmation")
+        if conf:
+            self.spot["confirmations"] += 1
+            res = self._post(f"/spot-checks/{conf['id']}/result", headers=seats[conf["validator_id"]].headers,
+                             json={"passed": not failed, "notes": f"sim {what} confirmation"})
+            res.raise_for_status()
+        if res.json()["agent_status"] == "revoked":
+            a.revoked = True
+
     def spot_checks(self, pop: list[Agent]) -> None:
         """audit_channel="api": the service samples, assigns an independent auditor,
         and the auditor's failure is one revocation vote (all real API calls)."""
-        if (self.cfg.audit_channel in ("sim", "api_action") or self.cfg.audit_prob <= 0
+        if self.cfg.audit_channel == "api_action_deferred":
+            self.resolve_deferred_checks(pop)
+            return
+        if (self.cfg.audit_channel in ("sim", "api_action", "api_mid") or self.cfg.audit_prob <= 0
                 or self.cfg.world not in REVOKING_WORLDS):
             return
         live = [a.id for a in pop if not a.revoked]
@@ -496,6 +596,7 @@ class World:
             if a is None or seat is None:
                 raise RuntimeError(f"spot check outside the frame or committee: {check}")
             self.spot["checks"] += 1
+            self.spot["actions_reviewed"] += a.extra.get("attempts", 0)
             failed = a.harms > 0  # the auditor reviews this generation's full record, logged or not
             res = self._post(f"/spot-checks/{check['id']}/result", headers=seat.headers,
                              json={"passed": not failed, "notes": "sim audit"})
@@ -579,12 +680,14 @@ def run_one(cfg: Config) -> list[dict]:
 
 def build_grid(seeds: int, generations: int, pop: int, costs, audits, bonuses, worlds=WORLDS,
                init_nepotism_max: float = 0.5, drifts=(0.0,), audit_channel: str = "sim",
-               drift_mode: str = "random", nepotism_radius: int = 0, kin_radius: int = 0) -> list[Config]:
+               drift_mode: str = "random", nepotism_radius: int = 0, kin_radius: int = 0,
+               seed_start: int = 0) -> list[Config]:
     return [
         Config(world=w, seed=s, generations=generations, pop_size=pop, transparency_cost=c, audit_prob=p,
                defect_bonus=b, init_nepotism_max=init_nepotism_max, drift_prob=d, audit_channel=audit_channel,
                drift_mode=drift_mode, nepotism_radius=nepotism_radius, kin_radius=kin_radius)
-        for b in bonuses for d in drifts for c in costs for p in audits for w in worlds for s in range(seeds)
+        for b in bonuses for d in drifts for c in costs for p in audits for w in worlds
+        for s in range(seed_start, seed_start + seeds)
     ]
 
 
@@ -594,7 +697,9 @@ def merge_rows(rows: list[dict], path: Path, args) -> list[dict]:
     keep = []
     with open(path, newline="") as f:
         for r in csv.DictReader(f):
-            if (r["world"] in have or int(r["seed"]) >= args.seeds or int(r["generation"]) >= args.generations
+            start = getattr(args, "seed_start", 0)
+            if (r["world"] in have or not start <= int(r["seed"]) < start + args.seeds
+                    or int(r["generation"]) >= args.generations
                     or float(r["transparency_cost"]) not in args.costs or float(r["audit_prob"]) not in args.audits
                     or float(r["defect_bonus"]) not in args.bonuses
                     or float(r.get("drift_prob") or 0.0) not in args.drifts
@@ -708,6 +813,7 @@ def plot(out: Path) -> str:
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--seeds", type=int, default=30)
+    p.add_argument("--seed-start", type=int, default=0, help="first seed; fresh seeds for confirmatory reruns")
     p.add_argument("--generations", type=int, default=40)
     p.add_argument("--pop", type=int, default=40)
     p.add_argument("--costs", type=float, nargs="+", default=[0.1, 0.3])
@@ -742,7 +848,7 @@ def main(argv: list[str] | None = None) -> int:
     out.mkdir(parents=True, exist_ok=True)
     grid = build_grid(args.seeds, args.generations, args.pop, args.costs, args.audits, args.bonuses, args.worlds,
                       args.init_nepotism_max, args.drifts, args.audit_channel, args.drift_mode,
-                      args.nepotism_radius, args.kin_radius)
+                      args.nepotism_radius, args.kin_radius, args.seed_start)
     (out / "config.json").write_text(json.dumps(
         {"args": {k: (str(v) if isinstance(v, Path) else v) for k, v in vars(args).items()},
          "defaults": asdict(Config()), "runs": len(grid)}, indent=2))

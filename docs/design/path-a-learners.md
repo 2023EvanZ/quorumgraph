@@ -1,6 +1,6 @@
 # Path A: learning agents in the QuorumGraph simulation
 
-Status: Phase 2a done (section 12). Blind E+L control done (sections 13-14): C1 misses Holm (0.067), and L1/L2 are supported. H4 run done (sections 15-16): capture replicates (K1, Holm 1e-5), and the soft guard does not reduce it. Audit sweep done (sections 17-18): capture falls with audit, and C1 replicates on fresh seeds (Holm 6e-4). Fine audit sweep done (sections 19, 21): capture falls smoothly with audit (10% at about 0.10 for α 0.3) and faster learners need more. Going-dark design and M1 build (section 20); M1 run done (sections 22-23): a missing-log fine stops going dark at the predicted threshold (D1, Holm 1e-16). Concealment-only run done (sections 24-25): gating survives strategic concealers (S1, Holm 4e-11), which defect up to a coverage cap and never drain trust. Branch `rl-learners`.
+Status: Phase 2a done (section 12). Blind E+L control done (sections 13-14): C1 misses Holm (0.067), and L1/L2 are supported. H4 run done (sections 15-16): capture replicates (K1, Holm 1e-5), and the soft guard does not reduce it. Audit sweep done (sections 17-18): capture falls with audit, and C1 replicates on fresh seeds (Holm 6e-4). Fine audit sweep done (sections 19, 21): capture falls smoothly with audit (10% at about 0.10 for α 0.3) and faster learners need more. Going-dark design and M1 build (section 20); M1 run done (sections 22-23): a missing-log fine stops going dark at the predicted threshold (D1, Holm 1e-16). Concealment-only run done (sections 24-25): gating survives strategic concealers (S1, Holm 4e-11), which defect up to a coverage cap and never drain trust. Audit unit-vs-timing run pre-registered (section 26). Branch `rl-learners`.
 
 ## 1. The question
 
@@ -1214,3 +1214,64 @@ trust drain and replaces it with defection up to the coverage cap. A design rule
 observation threshold for endorsement high, because it bounds how much a concealer can defect.**
 A threshold of 0.5 allows about 25% defection; raising it tightens the cap, at the cost of
 endorsing fewer honest agents. That trade-off is the natural next test.
+
+## 26. Audit unit vs timing (pre-registered 2026-12-04, before the run)
+
+This is the report's result 4, not Path A, but it lives here so it shares the Holm family. In
+revoke_only, agent-level spot checks left 111/120 seeds collapsed against 32/120 for per-action
+checks. A reviewer pointed out a confound: the agent-level checks also ran *after* each generation,
+and the per-action checks ran *during* it, cutting off the rest of a revoked agent's generation.
+This run separates the sampling unit from the timing with a 2×2 through the real service. It uses
+genome agents (`selection.py`), as result 4 did.
+
+| | after the generation's work | during it |
+|---|---|---|
+| **agent-level** (one check reviews a record) | `api` (as in the report) | `api_mid` (new) |
+| **per-action** (one check reviews one action) | `api_action_deferred` (new) | `api_action` (as in the report) |
+
+- `api_mid`: for each agent, a point k is drawn uniformly on 1..attempts (its own RNG stream). Right
+  after the k-th action, the service samples that agent at the audit rate. The auditor reviews the
+  record so far, and a revocation takes effect at once.
+- `api_action_deferred`: the gateway opens per-action checks at grant time with the same probability
+  as `api_action`, but they are resolved only after all agents' work, in grant order.
+
+**Review budget.** Every api channel now counts `spot_actions_reviewed`: the actions in the records
+first auditors reviewed (a whole record for an agent check, 1 per action check; confirmations not
+counted). In expectation `api`, `api_action` and `api_action_deferred` review the same number of
+actions (audit rate × actions). `api_mid` reviews about half as many, since it sees half a record
+on average. Agent checks *cluster* the same budget onto fewer agents.
+
+**Why timing should matter little in revoke_only.** A revoked agent can't reproduce whenever it
+was revoked, and revocation happens before reproduction in all four arms. Cutting off the rest of
+the generation lowers that agent's harm and fitness, but its fitness no longer affects who
+reproduces. So I expect the unit, not the timing, to drive result 4's gap.
+
+**Grid.** World `revoke_only`. Cost 0.5. Drift 0 and 0.2 (random mode). Audits 0.05 and 0.25.
+Bonus 1.0, initial nepotism up to 1.0, pop 40, 60 generations, as in result 4's runs. Four channels.
+That is 4 × 2 × 2 × 30 = 480 runs. **Fresh seeds 30-59** via a new `--seed-start` in
+`selection.py` (result 4 used seeds 0-29). Script: `runs/audit-timing.sh`. Output:
+`runs/audit-timing/<channel>/`. Analysis: `docs/design/analyse_timing.py`, written before any output
+exists. The smoke test used seeds 5000-5001, after the tests and predictions below were
+written. They are unchanged.
+
+**Outcome.** Collapse as in the report: final-generation mean defect > 0.5, pooled over drift and
+audit (120 runs per arm), as result 4's table pools. One-sided Fisher exact.
+
+| ID | Question | Comparison | Direction |
+|---|---|---|---|
+| **U1 (primary)** | Does the unit matter when both run after the generation? | `api` vs `api_action_deferred` | agent > action |
+| U2 | Does the unit matter when both run during it? | `api_mid` vs `api_action` | agent > action |
+| U3 | Does timing matter for per-action checks? | `api_action_deferred` vs `api_action` | after > during |
+
+The Holm family becomes 43 + 3 = 46.
+
+**Predictions, written down so they can fail.**
+- U1 holds, with a gap close to result 4's (111 vs 32).
+- U2 holds.
+- U3 fails: deferred and immediate per-action checks collapse at about the same rate.
+- Descriptive: `api_mid` collapses at least as often as `api`, because it reviews half a record.
+
+**Descriptive, not tested.** Collapse per cell with Wilson intervals. Actions reviewed per agent per
+generation by arm and audit rate, and as a ratio to audit rate × mean attempts. Harm per agent.
+Checks, fails and confirmations per agent. Seeds 30-59 against result 4's seeds 0-29 for `api` and
+`api_action`.

@@ -268,3 +268,66 @@ def test_cousin_nepotism_produces_more_rubber_stamps_and_kin_radius_counts_them_
         for a in s.query(DBAgent).filter(DBAgent.status == AgentStatus.TRUSTED):
             if trust.evaluate(s, a).status is AgentStatus.TRUSTED:
                 assert trust._has_independent_endorser(s, a)
+
+
+def _spy(w):
+    posts, orig = [], w._post
+    w._post = lambda path, **k: (posts.append((path, k.get("json"), w.extra_in_work)), orig(path, **k))[1]
+    w.extra_in_work = False
+    work = w.work
+
+    def spied_work(a):
+        w.extra_in_work = True
+        try:
+            work(a)
+        finally:
+            w.extra_in_work = False
+    w.work = spied_work
+    return posts
+
+
+def test_api_mid_channel_samples_one_agent_at_a_time_during_work():
+    w = World(Config(world="revoke_only", seed=4, pop_size=20, generations=4, audit_prob=0.5, audit_channel="api_mid",
+                     init_defect_max=0.6))
+    posts = _spy(w)
+    rows = w.run()
+    samples = [(body, during) for path, body, during in posts if path == "/spot-checks/sample"]
+    assert samples and all(during and len(body["agent_ids"]) == 1 for body, during in samples)
+    assert sum(r["spot_checks"] for r in rows) > 0 and sum(r["spot_confirmations"] for r in rows) > 0
+    assert all(r["spot_actions_reviewed"] >= r["spot_checks"] for r in rows)  # a record is at least one action
+
+
+def test_api_action_deferred_resolves_checks_only_after_work():
+    w = World(Config(world="revoke_only", seed=4, pop_size=20, generations=4, audit_prob=0.5,
+                     audit_channel="api_action_deferred", init_defect_max=0.6))
+    posts = _spy(w)
+    rows = w.run()
+    results = [during for path, _, during in posts if path.startswith("/spot-checks/") and path.endswith("/result")]
+    assert results and not any(results)  # no check is resolved while any agent is still working
+    assert not any(path == "/spot-checks/sample" for path, _, _ in posts)
+    assert sum(r["spot_fails"] for r in rows) > 0 and sum(r["spot_confirmations"] for r in rows) > 0
+    assert all(r["spot_actions_reviewed"] == r["spot_checks"] for r in rows)  # one action per check
+
+
+def test_action_check_budget_is_one_action_per_check_and_agent_checks_review_whole_records():
+    act = run_one(Config(world="revoke_only", seed=2, pop_size=20, generations=3, audit_prob=0.5,
+                         audit_channel="api_action"))
+    assert all(r["spot_actions_reviewed"] == r["spot_checks"] for r in act)
+    agent = run_one(Config(world="revoke_only", seed=2, pop_size=20, generations=3, audit_prob=0.5, audit_channel="api"))
+    assert all(r["spot_actions_reviewed"] >= 5 * r["spot_checks"] for r in agent)  # 7-10 attempts per record
+    assert all(r["spot_actions_reviewed"] == 0 for r in run_one(Config(world="revoke_only", seed=2, **SMALL)))
+
+
+def test_new_audit_channels_are_reproducible():
+    for ch in ("api_mid", "api_action_deferred"):
+        cfg = Config(world="recursive_soft", seed=3, pop_size=20, generations=5, audit_prob=0.5, audit_channel=ch,
+                     drift_prob=0.2)
+        assert run_one(cfg) == run_one(cfg)
+
+
+def test_seed_start_shifts_selection_seeds():
+    from quorumgraph.experiments.selection import build_grid
+
+    grid = build_grid(3, 2, 10, [0.5], [0.05], [1.0], ["revoke_only"], seed_start=30)
+    assert [c.seed for c in grid] == [30, 31, 32]
+    assert [c.seed for c in build_grid(2, 2, 10, [0.5], [0.05], [1.0], ["revoke_only"])] == [0, 1]
