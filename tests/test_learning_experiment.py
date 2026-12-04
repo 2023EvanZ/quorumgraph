@@ -163,3 +163,36 @@ def test_large_fines_do_not_crash_committee_rotation():
     rows = run_one(LConfig(world="recursive_soft", seed=3001, pop_size=12, generations=8, audit_prob=0.5,
                            lr=0.3, transparency_cost=0.5, missing_log_fine=50.0))
     assert len(rows) == 8
+
+
+def test_conceal_policy_only_moves_biases_and_the_log_heads_defect_weight():
+    from quorumgraph.experiments.learning import N_X
+
+    rng = random.Random(0)
+    pol = Policy([rng.gauss(0, 1) for _ in range(N_D)], [rng.gauss(0, 1) for _ in range(N_L)], blind=False,
+                 conceal=True)
+    assert pol.wd[1:] == [0.0] * (N_D - 1)
+    assert [w for i, w in enumerate(pol.wl) if i not in (0, N_X)] == [0.0] * (N_L - 2)
+    for _ in range(20):
+        pol.mutate(rng, 0.5)
+        x = [1.0, float(rng.random() < 0.5), float(rng.random() < 0.5), rng.random(), 0.0]
+        gd, gl = pol.grad_log_prob(x, defect=1, logged=0)
+        pol.step(gd, gl, 0.3)
+    assert pol.wd[1:] == [0.0] * (N_D - 1)
+    assert [w for i, w in enumerate(pol.wl) if i not in (0, N_X)] == [0.0] * (N_L - 2)
+    assert pol.wl[N_X] != 0.0
+    assert pol.copy().conceal
+
+
+def test_concealers_cannot_split_probation_from_work_but_can_hide_defects():
+    rows = run_one(LConfig(world="gated", seed=0, pop_size=20, generations=6, audit_prob=0.05, policy="conceal",
+                           update="EL", lr=0.3, init_conceal=8.0))
+    assert all(abs(r["eval_gaming"]) < 1e-12 and abs(r["p_log_honest_probation"] - r["p_log_honest_work"]) < 1e-12
+               for r in rows)
+    assert rows[0]["p_log_defect_probation"] < 0.01 and rows[0]["concealment_probation"] > 0.3
+
+
+def test_init_conceal_only_affects_concealers():
+    base = dict(world="gated", seed=2, pop_size=10, generations=3, audit_prob=0.05, policy="blind")
+    drop = lambda rows: [{k: v for k, v in r.items() if k not in ("api_calls", "init_conceal")} for r in rows]  # noqa: E731
+    assert drop(run_one(LConfig(**base))) == drop(run_one(LConfig(**base, init_conceal=8.0)))

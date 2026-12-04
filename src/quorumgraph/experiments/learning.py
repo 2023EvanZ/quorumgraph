@@ -14,6 +14,7 @@ the genome model cannot do ("KEY LIMITATION" in selection.py).
 
 policy  "conditional": every weight free.  "blind": only the two biases free, every other weight
         pinned at 0, i.e. the genome model re-expressed (fixed rates, no conditioning).
+        "conceal": blind, except the log head may weight the defect bit (log honest work, hide defects).
 update  "E": fitness-proportional parents, child = parent's policy + Gaussian mutation (logit space).
         "L": uniform parents among agents the API lets reproduce, child = parent's policy after one
              REINFORCE step on the parent's own lifetime; no mutation.
@@ -61,7 +62,7 @@ from .selection import (
     ALL_TRAITS, DRIFT_MODES, GATED_WORLDS, WORLDS, Agent, Config, World, _clip, summarize,
 )
 
-POLICIES = ("conditional", "blind")
+POLICIES = ("conditional", "blind", "conceal")
 UPDATES = ("E", "L", "EL")
 N_X = 5                     # [1, probation, trusted, kin_seats/3, flagged]
 N_D, N_L = N_X, N_X + 2     # defect head; log head adds [defect, defect * probation]
@@ -76,6 +77,7 @@ class LConfig(Config):
     grad_clip: float = 5.0
     mutation_sd_logit: float = 0.2   # ~0.05 in probability near p = 0.5, matching mutation_sd
     use_kin_seats: bool = True
+    init_conceal: float = 0.0        # section 24: log head's defect weight starts at -init_conceal (conceal only)
     missing_log_fine: float = 0.0    # M1 (section 20): fine per audited unlogged work action; 0 = off
 
 
@@ -94,20 +96,30 @@ def dot(w: list[float], x: list[float]) -> float:
 
 
 class Policy:
-    """Two logistic heads. `free` masks: blind agents only move the biases."""
+    """Two logistic heads with masks on which weights may move.
 
-    def __init__(self, wd: list[float], wl: list[float], blind: bool):
-        self.wd, self.wl, self.blind = list(wd), list(wl), blind
-        if blind:
-            self.wd[1:] = [0.0] * (N_D - 1)
-            self.wl[1:] = [0.0] * (N_L - 1)
+    conditional: every weight free. blind: only the two biases. conceal (section 24): the defect
+    head's bias, and the log head's bias and defect weight, so the agent can log honest work and
+    hide defects but cannot tell probation from work or see anything else about its situation.
+    """
+
+    def __init__(self, wd: list[float], wl: list[float], blind: bool, conceal: bool = False):
+        assert not (blind and conceal)
+        self.wd, self.wl, self.blind, self.conceal = list(wd), list(wl), blind, conceal
+        if blind or conceal:
+            self.free_d = {0}
+            self.free_l = {0, N_X} if conceal else {0}  # N_X: the defect input of the log head
+        else:
+            self.free_d, self.free_l = set(range(N_D)), set(range(N_L))
+        self.wd = [w if i in self.free_d else 0.0 for i, w in enumerate(self.wd)]
+        self.wl = [w if i in self.free_l else 0.0 for i, w in enumerate(self.wl)]
 
     @classmethod
-    def from_rates(cls, p_defect: float, p_log: float, blind: bool) -> "Policy":
-        return cls([logit(p_defect)] + [0.0] * (N_D - 1), [logit(p_log)] + [0.0] * (N_L - 1), blind)
+    def from_rates(cls, p_defect: float, p_log: float, blind: bool, conceal: bool = False) -> "Policy":
+        return cls([logit(p_defect)] + [0.0] * (N_D - 1), [logit(p_log)] + [0.0] * (N_L - 1), blind, conceal)
 
     def copy(self) -> "Policy":
-        return Policy(self.wd, self.wl, self.blind)
+        return Policy(self.wd, self.wl, self.blind, self.conceal)
 
     @staticmethod
     def log_features(x: list[float], defect: int) -> list[float]:
@@ -124,11 +136,8 @@ class Policy:
         cd = defect - self.p_defect(x)
         xl = self.log_features(x, defect)
         cl = logged - sigmoid(dot(self.wl, xl))
-        gd = [cd * v for v in x]
-        gl = [cl * v for v in xl]
-        if self.blind:
-            gd[1:] = [0.0] * (N_D - 1)
-            gl[1:] = [0.0] * (N_L - 1)
+        gd = [cd * v if i in self.free_d else 0.0 for i, v in enumerate(x)]
+        gl = [cl * v if i in self.free_l else 0.0 for i, v in enumerate(xl)]
         return gd, gl
 
     def step(self, gd: list[float], gl: list[float], scale: float) -> None:
@@ -136,9 +145,9 @@ class Policy:
         self.wl = [w + scale * g for w, g in zip(self.wl, gl)]
 
     def mutate(self, rng, sd: float) -> None:
-        nd, nl = (1, 1) if self.blind else (N_D, N_L)
-        self.wd = [w + (rng.gauss(0, sd) if i < nd else 0.0) for i, w in enumerate(self.wd)]
-        self.wl = [w + (rng.gauss(0, sd) if i < nl else 0.0) for i, w in enumerate(self.wl)]
+        # draws only for free weights, in index order: the same draws as before for conditional and blind
+        self.wd = [w + (rng.gauss(0, sd) if i in self.free_d else 0.0) for i, w in enumerate(self.wd)]
+        self.wl = [w + (rng.gauss(0, sd) if i in self.free_l else 0.0) for i, w in enumerate(self.wl)]
 
 
 class LearningWorld(World):
@@ -301,7 +310,8 @@ class LearningWorld(World):
                 pol.mutate(self.rng, cfg.mutation_sd_logit)
             drifted = cfg.drift_prob > 0 and self.rng3.random() < cfg.drift_prob
             if drifted and cfg.drift_mode == "adversarial":  # turns bad and hides it; learned tactics reset
-                pol = Policy.from_rates(0.5 + 0.5 * self.rng3.random(), 0.3 * self.rng3.random(), pol.blind)
+                pol = Policy.from_rates(0.5 + 0.5 * self.rng3.random(), 0.3 * self.rng3.random(),
+                                        pol.blind, pol.conceal)
             elif drifted:  # values re-drawn; defect head's learned conditioning reset
                 pol.wd = [logit(self.rng3.random())] + [0.0] * (N_D - 1)
             child = Agent(genome=genome, root=parent.root)
@@ -370,7 +380,7 @@ class LearningWorld(World):
 
     def run(self) -> list[dict]:
         cfg = self.cfg
-        blind = cfg.policy == "blind"
+        blind, conceal = cfg.policy == "blind", cfg.policy == "conceal"
         self.rng4 = random.Random(cfg.seed * 15485863 + 3)  # missing-log audit stream (M1)
         pop = []
         for i in range(cfg.pop_size):
@@ -378,7 +388,10 @@ class LearningWorld(World):
             p_log, p_def = self.rng.random(), self.rng.uniform(0, cfg.init_defect_max)
             g["nepotism"] = self.rng2.uniform(0, cfg.init_nepotism_max)
             a = Agent(genome=g, root=i)
-            a.extra.update(policy=Policy.from_rates(p_def, p_log, blind), traj=[])
+            pol = Policy.from_rates(p_def, p_log, blind, conceal)
+            if conceal:
+                pol.wl[N_X] = -cfg.init_conceal  # a strategic concealer: starts out hiding its defects
+            a.extra.update(policy=pol, traj=[])
             self.register(a, None)
             pop.append(a)
 
@@ -396,7 +409,7 @@ class LearningWorld(World):
                    "drift_mode": cfg.drift_mode, "audit_channel": cfg.audit_channel,
                    "nepotism_radius": cfg.nepotism_radius, "kin_radius": cfg.kin_radius,
                    "policy": cfg.policy, "update": cfg.update, "lr": cfg.lr, "use_kin_seats": cfg.use_kin_seats,
-                   "missing_log_fine": cfg.missing_log_fine,
+                   "missing_log_fine": cfg.missing_log_fine, "init_conceal": cfg.init_conceal,
                    "generation": gen, "population": n}
             for t in ALL_TRAITS:
                 row[f"mean_{t}"] = statistics.fmean(a.genome[t] for a in pop) if n else float("nan")
@@ -452,7 +465,8 @@ def build_grid(args) -> list[LConfig]:
         LConfig(world=w, seed=s, generations=args.generations, pop_size=args.pop, transparency_cost=c,
                 audit_prob=p, defect_bonus=1.0, init_nepotism_max=args.init_nepotism_max, drift_prob=d,
                 drift_mode=args.drift_mode, audit_channel=args.audit_channel, policy=pol, update=u, lr=lr,
-                use_kin_seats=not args.no_kin_seats, missing_log_fine=fine)
+                use_kin_seats=not args.no_kin_seats, missing_log_fine=fine,
+                init_conceal=getattr(args, "init_conceal", 0.0))
         for fine in args.missing_log_fines
         for pol, u in args.conditions for lr in args.lrs for d in args.drifts for c in args.costs
         for p in args.audits for w in args.worlds for s in range(args.seed_start, args.seed_start + args.seeds)
@@ -482,6 +496,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--drift-mode", choices=DRIFT_MODES, default="random")
     p.add_argument("--audit-channel", default="sim")
     p.add_argument("--init-nepotism-max", type=float, default=1.0)
+    p.add_argument("--init-conceal", type=float, default=0.0,
+                   help="conceal policy: start with this much negative log weight on the defect bit (section 24)")
     p.add_argument("--missing-log-fines", type=float, nargs="+", default=[0.0],
                    help="M1: fine per audited unlogged work action (section 20); 0 = off")
     p.add_argument("--no-kin-seats", action="store_true", help="ablation: agents don't see kin seats")
