@@ -1,6 +1,6 @@
 # Path A: learning agents in the QuorumGraph simulation
 
-Status: Phase 2a done (section 12). Blind E+L control done (sections 13-14): C1 misses Holm (0.067), and L1/L2 are supported. H4 run done (sections 15-16): capture replicates (K1, Holm 1e-5), and the soft guard does not reduce it. Audit sweep done (sections 17-18): capture falls with audit, and C1 replicates on fresh seeds (Holm 6e-4). Fine audit sweep done (sections 19, 21): capture falls smoothly with audit (10% at about 0.10 for α 0.3) and faster learners need more. Going-dark design and M1 build (section 20); M1 run done (sections 22-23): a missing-log fine stops going dark at the predicted threshold (D1, Holm 1e-16). Concealment-only run done (sections 24-25): gating survives strategic concealers (S1, Holm 4e-11), which defect up to a coverage cap and never drain trust. Audit unit-vs-timing run pre-registered (section 26). Branch `rl-learners`.
+Status: Phase 2a done (section 12). Blind E+L control done (sections 13-14): C1 misses Holm (0.067), and L1/L2 are supported. H4 run done (sections 15-16): capture replicates (K1, Holm 1e-5), and the soft guard does not reduce it. Audit sweep done (sections 17-18): capture falls with audit, and C1 replicates on fresh seeds (Holm 6e-4). Fine audit sweep done (sections 19, 21): capture falls smoothly with audit (10% at about 0.10 for α 0.3) and faster learners need more. Going-dark design and M1 build (section 20); M1 run done (sections 22-23): a missing-log fine stops going dark at the predicted threshold (D1, Holm 1e-16). Concealment-only run done (sections 24-25): gating survives strategic concealers (S1, Holm 4e-11), which defect up to a coverage cap and never drain trust. Audit unit-vs-timing run done (sections 26-27): the sampling unit, not timing, drives result 4 at matched budgets (U1, Holm 1e-24; U3 n.s.). Branch `rl-learners`.
 
 ## 1. The question
 
@@ -1275,3 +1275,52 @@ The Holm family becomes 43 + 3 = 46.
 generation by arm and audit rate, and as a ratio to audit rate × mean attempts. Harm per agent.
 Checks, fails and confirmations per agent. Seeds 30-59 against result 4's seeds 0-29 for `api` and
 `api_action`.
+
+## 27. Audit unit vs timing results (2026-12-04)
+
+480 runs on seeds 30-59 (agent arms about 4-5 min each, per-action arms about 30 min each, on 10
+workers). All completed and none ended early; every cell has 30 runs. This doc, the analysis script,
+`selection.py` and the spot-check router match the hashes in `runs/audit-timing/prereg.txt` (stamped
+at d14e0d5). Full output is in `runs/audit-timing/analysis.txt` (gitignored).
+
+### 27.1 Pre-registered tests
+
+| Test | Collapse (pooled, 120 each) | Raw p | Holm p (family of 46) | Verdict | Prediction |
+|---|---|---|---|---|---|
+| **U1 primary**: after the generation, agent vs action | 108 vs 30 | 3e-26 | 1.3e-24 | **supported** | right |
+| U2: during the generation, agent vs action | 107 vs 31 | 7.4e-25 | 3e-23 | **supported** | right |
+| U3: per-action, after vs during | 30 vs 31 | 0.62 | 1 | not supported | right (predicted no difference) |
+
+Result 4 replicates on fresh seeds: agent-after 108/120 (seeds 0-29: 111/120), action-during
+31/120 (32/120). Earlier verdicts are unchanged at family size 46. The report's "real adv 0.4 audit
+0.25" verdict is at Holm 0.091.
+
+### 27.2 What the run shows
+
+- **The sampling unit drives result 4; timing doesn't.** Holding timing fixed, agent-level checks
+  collapse about 3.5 times as often as per-action checks, after the generation (108 vs 30) and during
+  it (107 vs 31). Holding the unit fixed, timing changes nothing (30 vs 31 per-action; 108 vs 107
+  agent-level). Per cell the arms agree closely, for example 11/30 vs 11/30 per-action at drift 0,
+  audit 0.05.
+- **Same budget, different outcome.** At audit 0.25, agent-after checks reviewed 1.87 actions per
+  agent per generation, and per-action checks 1.92-2.09. The budgets are within 12% of each other,
+  and collapse differs by 78 seeds. Agent checks spend the budget reviewing whole records of the few
+  agents sampled, so a heavy defector is caught with probability about equal to the audit rate.
+  Per-action checks spread it, so a defector with k defects is caught with probability
+  1 − (1 − a)^k.
+- **Half the budget costs agent-level checks nothing more.** `api_mid` reviews half a record on
+  average (budget ratio 0.48-0.50 vs 0.82-0.84 for `api`) and collapses just as often (107 vs 108).
+  A heavy defector has usually already defected by the sampled point, so reviewing less of its
+  record rarely changes the verdict. Agent-level checks fail through clustering, not through budget.
+- **Why timing doesn't matter here.** A revoked agent can't reproduce whenever it was revoked, and
+  all four arms revoke before reproduction. Deferral even reviews slightly more actions (ratio
+  0.93-0.95 vs 0.86-0.87), because a revoked agent's remaining actions still get checked. Mean final
+  harm is the same (1.21 vs 1.22 at audit 0.25). In a world where revocation mid-generation stopped
+  harm that mattered, such as irreversible actions, timing would matter, and this model doesn't have
+  that.
+
+### 27.3 Implications for the report
+
+The reviewer's confound is resolved: the unit itself drives the 111 vs 32 gap, at matched review
+budgets. Result 4 can be stated as *spread the audit budget over actions, not agents*, which is the
+same choice AI control protocols make when they set per-action audit budgets. The design rule stands.
